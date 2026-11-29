@@ -1,31 +1,36 @@
 -- CommonML Console Application Library
-let core = import "std/core"
+let core = import "std/core";
 
-let print_sep _ = println "----------------------------------------"
+let print_sep = func():
+                    println("----------------------------------------");
 
-let banner title =
-  print_sep ()
-  println ("  " ++ title)
-  print_sep ()
+let banner = func(title):
+                 print_sep();
+                 println("  " ++ title);
+                 print_sep();
 
-let prompt msg =
-  print msg
-  read_line ()
+let prompt = func(msg):
+                 print(msg);
+                 return read_line();
 
-let rec prompt_int msg =
-  let line = str_trim (prompt msg)
-  if is_valid_int line then int_of_string line
-  else
-    println "Please enter a valid integer."
-    prompt_int msg
+let prompt_int = func(msg):
+                     val line = str_trim(prompt(msg));
+                     if (is_valid_int(line)):
+                         return int_of_string(line);
+                     else:
+                         println("Please enter a valid integer.");
+                         return prompt_int(msg);
 
-let confirm msg =
-  let ans = str_lower (str_trim (prompt (msg ++ " [y/N]: ")))
-  ans == "y" || ans == "yes"
+let confirm = func(msg):
+                  val ans = str_lower(str_trim(prompt(msg ++ " [y/N]: ")));
+                  return ans == "y" || ans == "yes";
 
-let arg_or idx fallback =
-  let args = cli_args ()
-  if idx >= 0 && idx < list_len args then list_nth args idx else fallback
+let arg_or = func(idx, fallback):
+                 val args = cli_args();
+                 if (idx >= 0 && idx < list_len(args)):
+                     return list_nth(args, idx);
+                 else:
+                     return fallback;
 
-let has_flag flag =
-  core.list_any (func a -> a == flag) (cli_args ())
+let has_flag = func(flag):
+                   return core.list_any(func(a): return a == flag, cli_args());

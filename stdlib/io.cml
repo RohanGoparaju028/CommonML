@@ -1,40 +1,47 @@
 -- CommonML Standard I/O, Parsing, File & Folder Operations
 
--- Stdin reading and parsing
-let read_line _ = read_line ()
-let parse _ = read_line ()
-let parse_i32 s = int_of_string (str_trim s)
-let parse_int s = int_of_string (str_trim s)
-let parse_f64 s = float_of_string (str_trim s)
-let parse_float s = float_of_string (str_trim s)
-let is_int s = is_valid_int (str_trim s)
+let read_line_str = func():
+                        return read_line();
 
--- File operations
-let read_file path = read_file path
-let write_file path content = write_file path content
-let append_file path content = append_file path content
-let file_exists path = file_exists path
-let delete_file path = delete_file path
-let file_size path = file_size path
-let copy_file src dst = copy_file src dst
-let rename_file src dst = rename_file src dst
+let parse = func():
+                return read_line();
 
-let open_file path mode = file_open path mode
-let file_open path mode = file_open path mode
-let file_read_line fd = file_read_line fd
-let file_read_all fd = file_read_all fd
-let file_write fd text = file_write fd text
-let close_file fd = file_close fd
-let file_close fd = file_close fd
+let parse_i32 = func(s):
+                    return int_of_string(str_trim(s));
 
--- Folder operations
-let make_dir path = make_dir path
-let is_dir path = is_dir path
-let list_dir path = list_dir path
+let parse_int = func(s):
+                    return int_of_string(str_trim(s));
 
-let open_dir path = dir_open path
-let dir_open path = dir_open path
-let read_dir dh = dir_read dh
-let dir_read dh = dir_read dh
-let close_dir dh = dir_close dh
-let dir_close dh = dir_close dh
+let parse_f64 = func(s):
+                    return float_of_string(str_trim(s));
+
+let parse_float = func(s):
+                      return float_of_string(str_trim(s));
+
+let is_int = func(s):
+                 return is_valid_int(str_trim(s));
+
+val read_file = read_file;
+val write_file = write_file;
+val append_file = append_file;
+val file_exists = file_exists;
+val delete_file = delete_file;
+val file_size = file_size;
+val copy_file = copy_file;
+val rename_file = rename_file;
+val open_file = file_open;
+val file_open = file_open;
+val file_read_line = file_read_line;
+val file_read_all = file_read_all;
+val file_write = file_write;
+val file_close = file_close;
+val close_file = file_close;
+val make_dir = make_dir;
+val is_dir = is_dir;
+val list_dir = list_dir;
+val open_dir = dir_open;
+val dir_open = dir_open;
+val read_dir = dir_read;
+val dir_read = dir_read;
+val close_dir = dir_close;
+val dir_close = dir_close;

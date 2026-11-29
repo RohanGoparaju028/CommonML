@@ -22,7 +22,7 @@ if "%CC%"=="" (
     where cl >nul 2>nul && set "CC=cl"
 )
 if "%CC%"=="" (
-    echo No C compiler (clang, gcc, or cl) found in PATH. 1>&2
+    echo No C compiler clang, gcc, or cl found in PATH. 1>&2
     exit /b 1
 )
 
@@ -60,7 +60,7 @@ if "%SEED%"=="" (
 )
 
 set "CML_RUNTIME_OBJECT=%RT_OBJ%"
-"%SEED%" --legacy -o "%WORK%\compiler.exe" main.cml
+"%SEED%" -o "%WORK%\compiler.exe" main.cml
 if errorlevel 1 exit /b 1
 
 "%WORK%\compiler.exe" -o "%WORK%\add.exe" examples\add.cml

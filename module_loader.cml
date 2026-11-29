@@ -1,404 +1,436 @@
--- Stage 2 Compile-Time Module Loader & Bundler
-let core = import "std/core"
-let ast = import "ast.cml"
-let lex = import "lexer.cml"
-let prs = import "parser.cml"
+-- CommonML Compile-Time Module Loader & Bundler
+let core = import "std/core";
+let ast = import "ast.cml";
+let lex = import "lexer.cml";
+let prs = import "parser.cml";
 
-let ml_is_sep b = b == 47 || b == 92
+let ml_is_sep = func(b):
+                    return b == 47 || b == 92;
 
-let str_rfind_slash s =
-  let rec go i =
-    if i < 0 then -1
-    else if ml_is_sep (str_byte_at s i) then i else go (i - 1)
-  in
-  go (str_len s - 1)
+let str_rfind_slash = func(s):
+                          let go = func(i):
+                                       if (i < 0):
+                                           return -1;
+                                       else if (ml_is_sep(str_byte_at(s, i))):
+                                           return i;
+                                       else:
+                                           return go(i - 1);
+                          return go(str_len(s) - 1);
 
-let ml_is_drive_alpha b = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+let ml_is_drive_alpha = func(b):
+                            return (b >= 65 && b <= 90) || (b >= 97 && b <= 122);
 
-let ml_has_drive_prefix p =
-  str_len p >= 2 && ml_is_drive_alpha (str_byte_at p 0) && str_byte_at p 1 == 58
+let ml_has_drive_prefix = func(p):
+                              return str_len(p) >= 2 && ml_is_drive_alpha(str_byte_at(p, 0)) && str_byte_at(p, 1) == 58;
 
-let path_dirname p =
-  let idx = str_rfind_slash p in
-  if idx < 0 then "."
-  else if idx == 0 then "/"
-  else if idx == 2 && ml_has_drive_prefix p then str_sub p 0 3
-  else str_sub p 0 idx
+let path_dirname = func(p):
+                       val idx = str_rfind_slash(p);
+                       if (idx < 0):
+                           return ".";
+                       else if (idx == 0):
+                           return "/";
+                       else if (idx == 2 && ml_has_drive_prefix(p)):
+                           return str_sub(p, 0, 3);
+                       else:
+                           return str_sub(p, 0, idx);
 
-let path_join dir file =
-  if dir == "" || dir == "." then file
-  else if ml_is_sep (str_byte_at dir (str_len dir - 1)) then dir ++ file
-  else dir ++ "/" ++ file
+let path_join = func(dir, file):
+                    if (dir == "" || dir == "."):
+                        return file;
+                    else if (ml_is_sep(str_byte_at(dir, str_len(dir) - 1))):
+                        return dir ++ file;
+                    else:
+                        return dir ++ "/" ++ file;
 
-let starts_with s prefix =
-  let ns = str_len s in
-  let np = str_len prefix in
-  if ns < np then false
-  else str_sub s 0 np == prefix
+let starts_with = func(s, prefix):
+                      val ns = str_len(s);
+                      val np = str_len(prefix);
+                      if (ns < np):
+                          return false;
+                      else:
+                          return str_sub(s, 0, np) == prefix;
 
-let ends_with s suffix =
-  let ns = str_len s in
-  let np = str_len suffix in
-  if ns < np then false
-  else str_sub s (ns - np) np == suffix
+let ends_with = func(s, suffix):
+                    val ns = str_len(s);
+                    val np = str_len(suffix);
+                    if (ns < np):
+                        return false;
+                    else:
+                        return str_sub(s, ns - np, np) == suffix;
 
-let normalize_path p =
-  let n = str_len p in
-  let (drive, rest_start) =
-    if ml_has_drive_prefix p then (str_sub p 0 2, 2)
-    else ("", 0)
-  in
-  let is_abs = rest_start < n && ml_is_sep (str_byte_at p rest_start) in
-  let rec split_parts i start acc =
-    if i >= n then
-      let part = str_sub p start (n - start) in
-      list_rev (if part == "" then acc else part :: acc)
-    else if ml_is_sep (str_byte_at p i) then
-      let part = str_sub p start (i - start) in
-      split_parts (i + 1) (i + 1) (if part == "" then acc else part :: acc)
-    else split_parts (i + 1) start acc
-  in
-  let parts = split_parts rest_start rest_start [] in
-  let rec norm_stack xs stk =
-    match xs with
-    | [] -> list_rev stk
-    | h :: t ->
-        if h == "." then norm_stack t stk
-        else if h == ".." then
-          if not (is_empty stk) && head stk != ".." then norm_stack t (tail stk)
-          else if is_abs then norm_stack t stk
-          else norm_stack t (".." :: stk)
-        else norm_stack t (h :: stk)
-  in
-  let clean = norm_stack parts [] in
-  let rec join_parts xs first acc =
-    match xs with
-    | [] ->
-        if drive != "" then
-          if is_abs then drive ++ "/" ++ acc
-          else if acc == "" then drive ++ "."
-          else drive ++ acc
-        else if is_abs && acc == "" then "/"
-        else if acc == "" then "."
-        else acc
-    | h :: t ->
-        let sep = if first then (if is_abs && drive == "" then "/" else "") else "/" in
-        join_parts t false (acc ++ sep ++ h)
-  in
-  if drive != "" && is_empty clean then
-    if is_abs then drive ++ "/" else drive ++ "."
-  else join_parts clean true ""
+let normalize_path = func(p):
+                         val n = str_len(p);
+                         val (drive, rest_start) =
+                             if (ml_has_drive_prefix(p)): (str_sub(p, 0, 2), 2)
+                             else: ("", 0);
+                         val is_abs = rest_start < n && ml_is_sep(str_byte_at(p, rest_start));
+                         let split_parts = func(i, start, acc):
+                                               if (i >= n):
+                                                   val part = str_sub(p, start, n - start);
+                                                   return list_rev(if (part == ""): acc else: part :: acc);
+                                               else if (ml_is_sep(str_byte_at(p, i))):
+                                                   val part = str_sub(p, start, i - start);
+                                                   return split_parts(i + 1, i + 1, if (part == ""): acc else: part :: acc);
+                                               else:
+                                                   return split_parts(i + 1, start, acc);
+                         val parts = split_parts(rest_start, rest_start, []);
+                         let norm_stack = func(xs, stk):
+                                              match (xs) with:
+                                              | [] -> return list_rev(stk);
+                                              | h :: t ->
+                                                  if (h == "."):
+                                                      return norm_stack(t, stk);
+                                                  else if (h == ".."):
+                                                      if (not(is_empty(stk)) && head(stk) != ".."):
+                                                          return norm_stack(t, tail(stk));
+                                                      else if (is_abs):
+                                                          return norm_stack(t, stk);
+                                                      else:
+                                                          return norm_stack(t, ".." :: stk);
+                                                  else:
+                                                      return norm_stack(t, h :: stk);
+                         val clean = norm_stack(parts, []);
+                         let join_parts = func(xs, first, acc):
+                                              match (xs) with:
+                                              | [] ->
+                                                  if (drive != ""):
+                                                      if (is_abs):
+                                                          return drive ++ "/" ++ acc;
+                                                      else if (acc == ""):
+                                                          return drive ++ ".";
+                                                      else:
+                                                          return drive ++ acc;
+                                                  else if (is_abs && acc == ""):
+                                                      return "/";
+                                                  else if (acc == ""):
+                                                      return ".";
+                                                  else:
+                                                      return acc;
+                                              | h :: t ->
+                                                  val sep = if (first): (if (is_abs && drive == ""): "/" else: "") else: "/";
+                                                  return join_parts(t, false, acc ++ sep ++ h);
+                         if (drive != "" && is_empty(clean)):
+                             if (is_abs):
+                                 return drive ++ "/";
+                             else:
+                                 return drive ++ ".";
+                         else:
+                             return join_parts(clean, true, "");
 
-let rec resolve_pkg_import spec pkg_roots =
-  match pkg_roots with
-  | [] -> ""
-  | (pkg_name, pkg_dir) :: rest ->
-      if spec == pkg_name then
-        let c1 = path_join pkg_dir "src/lib.cml" in
-        if file_exists c1 then normalize_path c1
-        else
-          let c2 = path_join pkg_dir "lib.cml" in
-          if file_exists c2 then normalize_path c2
-          else
-            let c3 = path_join pkg_dir (pkg_name ++ ".cml") in
-            if file_exists c3 then normalize_path c3
-            else resolve_pkg_import spec rest
-      else if starts_with spec (pkg_name ++ "/") || starts_with spec (pkg_name ++ "\\") then
-        let sub = str_sub spec (str_len pkg_name + 1) (str_len spec - str_len pkg_name - 1) in
-        let sub_cml = if ends_with sub ".cml" then sub else sub ++ ".cml" in
-        let c1 = path_join (path_join pkg_dir "src") sub_cml in
-        if file_exists c1 then normalize_path c1
-        else
-          let c2 = path_join pkg_dir sub_cml in
-          if file_exists c2 then normalize_path c2
-          else resolve_pkg_import spec rest
-      else resolve_pkg_import spec rest
+let resolve_pkg_import = func(spec, pkg_roots):
+                             match (pkg_roots) with:
+                             | [] -> return "";
+                             | (pkg_name, pkg_dir) :: rest ->
+                                 if (spec == pkg_name):
+                                     val c1 = path_join(pkg_dir, "src/lib.cml");
+                                     if (file_exists(c1)):
+                                         return normalize_path(c1);
+                                     else:
+                                         val c2 = path_join(pkg_dir, "lib.cml");
+                                         if (file_exists(c2)):
+                                             return normalize_path(c2);
+                                         else:
+                                             val c3 = path_join(pkg_dir, pkg_name ++ ".cml");
+                                             if (file_exists(c3)):
+                                                 return normalize_path(c3);
+                                             else:
+                                                 return resolve_pkg_import(spec, rest);
+                                 else if (starts_with(spec, pkg_name ++ "/") || starts_with(spec, pkg_name ++ "\\")):
+                                     val sub = str_sub(spec, str_len(pkg_name) + 1, str_len(spec) - str_len(pkg_name) - 1);
+                                     val sub_cml = if (ends_with(sub, ".cml")): sub else: sub ++ ".cml";
+                                     val c1 = path_join(path_join(pkg_dir, "src"), sub_cml);
+                                     if (file_exists(c1)):
+                                         return normalize_path(c1);
+                                     else:
+                                         val c2 = path_join(pkg_dir, sub_cml);
+                                         if (file_exists(c2)):
+                                             return normalize_path(c2);
+                                         else:
+                                             return resolve_pkg_import(spec, rest);
+                                 else:
+                                     return resolve_pkg_import(spec, rest);
 
-let resolve_import_with_pkgs spec from_file stdlib_dir pkg_roots =
-  let spec_cml = if ends_with spec ".cml" then spec else spec ++ ".cml" in
-  if starts_with spec "std/" || starts_with spec "std\\" then
-    let sub = str_sub spec 4 (str_len spec - 4) in
-    let sub_cml = if ends_with sub ".cml" then sub else sub ++ ".cml" in
-    let cand = path_join stdlib_dir sub_cml in
-    if file_exists cand then normalize_path cand
-    else panic ("stage2 import error: could not find stdlib module '" ++ spec ++ "'")
-  else
-    let base_dir = path_dirname from_file in
-    let cand1 = path_join base_dir spec_cml in
-    if file_exists cand1 then normalize_path cand1
-    else if file_exists spec_cml then normalize_path spec_cml
-    else
-      let pkg_hit = resolve_pkg_import spec pkg_roots in
-      if pkg_hit != "" then pkg_hit
-      else
-        let cand2 = path_join stdlib_dir spec_cml in
-        if file_exists cand2 then normalize_path cand2
-        else panic ("stage2 import error: could not find module '" ++ spec ++ "' from '" ++ from_file ++ "'")
+let resolve_import_with_pkgs = func(spec, from_file, stdlib_dir, pkg_roots):
+                                   val spec_cml = if (ends_with(spec, ".cml")): spec else: spec ++ ".cml";
+                                   if (starts_with(spec, "std/") || starts_with(spec, "std\\")):
+                                       val sub = str_sub(spec, 4, str_len(spec) - 4);
+                                       val sub_cml = if (ends_with(sub, ".cml")): sub else: sub ++ ".cml";
+                                       val cand = path_join(stdlib_dir, sub_cml);
+                                       if (file_exists(cand)):
+                                           return normalize_path(cand);
+                                       else:
+                                           return panic("stage2 import error: could not find stdlib module '" ++ spec ++ "'");
+                                   else:
+                                       val base_dir = path_dirname(from_file);
+                                       val cand1 = path_join(base_dir, spec_cml);
+                                       if (file_exists(cand1)):
+                                           return normalize_path(cand1);
+                                       else if (file_exists(spec_cml)):
+                                           return normalize_path(spec_cml);
+                                       else:
+                                           val pkg_hit = resolve_pkg_import(spec, pkg_roots);
+                                           if (pkg_hit != ""):
+                                               return pkg_hit;
+                                           else:
+                                               val cand2 = path_join(stdlib_dir, spec_cml);
+                                               if (file_exists(cand2)):
+                                                   return normalize_path(cand2);
+                                               else:
+                                                   return panic("stage2 import error: could not find module '" ++ spec ++ "' from '" ++ from_file ++ "'");
 
-let resolve_import spec from_file stdlib_dir =
-  resolve_import_with_pkgs spec from_file stdlib_dir []
+let resolve_import = func(spec, from_file, stdlib_dir):
+                         return resolve_import_with_pkgs(spec, from_file, stdlib_dir, []);
 
-let rec collect_pat_names pat acc =
-  match pat with
-  | PVar nm -> nm :: acc
-  | PTuple ps -> core.list_foldl (func a p -> collect_pat_names p a) acc ps
-  | PList ps -> core.list_foldl (func a p -> collect_pat_names p a) acc ps
-  | PCons hd tl -> collect_pat_names tl (collect_pat_names hd acc)
-  | PCtor _ ps -> core.list_foldl (func a p -> collect_pat_names p a) acc ps
-  | _ -> acc
+let collect_pat_names = func(pat, acc):
+                            match (pat) with:
+                            | PVar(nm) -> return nm :: acc;
+                            | PTuple(ps) -> return core.list_foldl(func(a, p): return collect_pat_names(p, a), acc, ps);
+                            | PList(ps) -> return core.list_foldl(func(a, p): return collect_pat_names(p, a), acc, ps);
+                            | PCons(hd, tl) -> return collect_pat_names(tl, collect_pat_names(hd, acc));
+                            | PCtor(_, ps) -> return core.list_foldl(func(a, p): return collect_pat_names(p, a), acc, ps);
+                            | _ -> return acc;
 
-let rec lookup_rmap nm rmap =
-  match rmap with
-  | [] -> nm
-  | (k, v) :: rest -> if k == nm then v else lookup_rmap nm rest
+let lookup_rmap = func(nm, rmap):
+                      match (rmap) with:
+                      | [] -> return nm;
+                      | (k, v) :: rest ->
+                          if (k == nm):
+                              return v;
+                          else:
+                              return lookup_rmap(nm, rest);
 
-let filter_rmap shadowed rmap =
-  core.list_filter (func kv ->
-    match kv with
-    | (k, _) -> not (core.list_any (func s -> s == k) shadowed)
-  ) rmap
+let filter_rmap = func(shadowed, rmap):
+                      return core.list_filter(func(kv): match (kv) with: | (k, _) -> return not(core.list_any(func(s): return s == k, shadowed)), rmap);
 
-let rec lookup_assoc key xs =
-  match xs with
-  | [] -> None
-  | (k, v) :: rest -> if k == key then Some v else lookup_assoc key rest
+let lookup_assoc = func(key, xs):
+                       match (xs) with:
+                       | [] -> return None;
+                       | (k, v) :: rest ->
+                           if (k == key):
+                               return Some(v);
+                           else:
+                               return lookup_assoc(key, rest);
 
-let filter_mod_map shadowed mmap =
-  core.list_filter (func kv ->
-    match kv with
-    | (k, _) -> not (core.list_any (func s -> s == k) shadowed)
-  ) mmap
+let filter_mod_map = func(shadowed, mmap):
+                         return core.list_filter(func(kv): match (kv) with: | (k, _) -> return not(core.list_any(func(s): return s == k, shadowed)), mmap);
 
-let rec rename_expr e rmap mmap =
-  match e with
-  | EReturn x -> EReturn (rename_expr x rmap mmap)
-  | EToI32 x -> EToI32 (rename_expr x rmap mmap)
-  | EVar nm -> EVar (lookup_rmap nm rmap)
-  | EFieldGet obj fld ->
-      (match obj with
-      | EVar alias ->
-          (match lookup_assoc alias mmap with
-          | Some exp_list ->
-              (match lookup_assoc fld exp_list with
-              | Some target_e -> target_e
-              | None -> panic ("stage2 import error: module '" ++ alias ++ "' has no member '" ++ fld ++ "'"))
-          | None -> EFieldGet (rename_expr obj rmap mmap) fld)
-      | _ -> EFieldGet (rename_expr obj rmap mmap) fld)
-  | ETuple es -> ETuple (core.list_map (func x -> rename_expr x rmap mmap) es)
-  | EList es -> EList (core.list_map (func x -> rename_expr x rmap mmap) es)
-  | EUnary op x -> EUnary op (rename_expr x rmap mmap)
-  | EBin op l r -> EBin op (rename_expr l rmap mmap) (rename_expr r rmap mmap)
-  | EIf c t f -> EIf (rename_expr c rmap mmap) (rename_expr t rmap mmap) (rename_expr f rmap mmap)
-  | EWhile c b -> EWhile (rename_expr c rmap mmap) (rename_expr b rmap mmap)
-  | EForEach pat col b ->
-      let sh = collect_pat_names pat [] in
-      EForEach pat (rename_expr col rmap mmap) (rename_expr b (filter_rmap sh rmap) (filter_mod_map sh mmap))
-  | ELet is_rec pat v b ->
-      let sh = collect_pat_names pat [] in
-      let rm_b = filter_rmap sh rmap in
-      let mm_b = filter_mod_map sh mmap in
-      let rm_v = if is_rec then rm_b else rmap in
-      let mm_v = if is_rec then mm_b else mmap in
-      ELet is_rec pat (rename_expr v rm_v mm_v) (rename_expr b rm_b mm_b)
-  | EVarBind pat v b ->
-      let sh = collect_pat_names pat [] in
-      EVarBind pat (rename_expr v rmap mmap) (rename_expr b (filter_rmap sh rmap) (filter_mod_map sh mmap))
-  | EAssign nm rhs -> EAssign (lookup_rmap nm rmap) (rename_expr rhs rmap mmap)
-  | EFn pat ann_opt b ->
-      let sh = collect_pat_names pat [] in
-      EFn pat ann_opt (rename_expr b (filter_rmap sh rmap) (filter_mod_map sh mmap))
-  | EApp f a -> EApp (rename_expr f rmap mmap) (rename_expr a rmap mmap)
-  | EMatch sc arms ->
-      let sc1 = rename_expr sc rmap mmap in
-      let arms1 =
-        core.list_map (func arm ->
-          match arm with
-          | (p, b) ->
-              let sh = collect_pat_names p [] in
-              (p, rename_expr b (filter_rmap sh rmap) (filter_mod_map sh mmap))
-        ) arms
-      in
-      EMatch sc1 arms1
-  | EAnnot x te -> EAnnot (rename_expr x rmap mmap) te
-  | EStructLit sn fs ->
-      EStructLit sn (core.list_map (func kv -> match kv with | (fnm, fv) -> (fnm, rename_expr fv rmap mmap)) fs)
-  | EFieldSet obj fld rhs -> EFieldSet (rename_expr obj rmap mmap) fld (rename_expr rhs rmap mmap)
-  | ENew x -> ENew (rename_expr x rmap mmap)
-  | EClose x -> EClose (rename_expr x rmap mmap)
-  | EScopeDefer a b -> EScopeDefer (rename_expr a rmap mmap) (rename_expr b rmap mmap)
-  | EDerefSet p v -> EDerefSet (rename_expr p rmap mmap) (rename_expr v rmap mmap)
-  | EPtrFieldGet p fld -> EPtrFieldGet (rename_expr p rmap mmap) fld
-  | EPtrFieldSet p fld rhs -> EPtrFieldSet (rename_expr p rmap mmap) fld (rename_expr rhs rmap mmap)
-  | _ -> e
+let rename_expr = func(e, rmap, mmap):
+                      match (e) with:
+                      | EReturn(x) -> return EReturn(rename_expr(x, rmap, mmap));
+                      | EToI32(x) -> return EToI32(rename_expr(x, rmap, mmap));
+                      | EVar(nm) -> return EVar(lookup_rmap(nm, rmap));
+                      | EFieldGet(obj, fld) ->
+                          match (obj) with:
+                          | EVar(alias) ->
+                              match (lookup_assoc(alias, mmap)) with:
+                              | Some(exp_list) ->
+                                  match (lookup_assoc(fld, exp_list)) with:
+                                  | Some(target_e) -> return target_e;
+                                  | None -> return panic("stage2 import error: module '" ++ alias ++ "' has no member '" ++ fld ++ "'");
+                              | None -> return EFieldGet(rename_expr(obj, rmap, mmap), fld);
+                          | _ -> return EFieldGet(rename_expr(obj, rmap, mmap), fld);
+                      | ETuple(es) -> return ETuple(core.list_map(func(x): return rename_expr(x, rmap, mmap), es));
+                      | EList(es) -> return EList(core.list_map(func(x): return rename_expr(x, rmap, mmap), es));
+                      | EUnary(op, x) -> return EUnary(op, rename_expr(x, rmap, mmap));
+                      | EBin(op, l, r) -> return EBin(op, rename_expr(l, rmap, mmap), rename_expr(r, rmap, mmap));
+                      | EIf(c, t, f) -> return EIf(rename_expr(c, rmap, mmap), rename_expr(t, rmap, mmap), rename_expr(f, rmap, mmap));
+                      | EWhile(c, b) -> return EWhile(rename_expr(c, rmap, mmap), rename_expr(b, rmap, mmap));
+                      | EForEach(pat, col, b) ->
+                          val sh = collect_pat_names(pat, []);
+                          return EForEach(pat, rename_expr(col, rmap, mmap), rename_expr(b, filter_rmap(sh, rmap), filter_mod_map(sh, mmap)));
+                      | ELet(is_rec, pat, v, b) ->
+                          val sh = collect_pat_names(pat, []);
+                          val rm_b = filter_rmap(sh, rmap);
+                          val mm_b = filter_mod_map(sh, mmap);
+                          val rm_v = if (is_rec): rm_b else: rmap;
+                          val mm_v = if (is_rec): mm_b else: mmap;
+                          return ELet(is_rec, pat, rename_expr(v, rm_v, mm_v), rename_expr(b, rm_b, mm_b));
+                      | EVarBind(pat, v, b) ->
+                          val sh = collect_pat_names(pat, []);
+                          return EVarBind(pat, rename_expr(v, rmap, mmap), rename_expr(b, filter_rmap(sh, rmap), filter_mod_map(sh, mmap)));
+                      | EAssign(nm, rhs) -> return EAssign(lookup_rmap(nm, rmap), rename_expr(rhs, rmap, mmap));
+                      | EFn(pat, ann_opt, b) ->
+                          val sh = collect_pat_names(pat, []);
+                          return EFn(pat, ann_opt, rename_expr(b, filter_rmap(sh, rmap), filter_mod_map(sh, mmap)));
+                      | EApp(f, a) -> return EApp(rename_expr(f, rmap, mmap), rename_expr(a, rmap, mmap));
+                      | EMatch(sc, arms) ->
+                          val sc1 = rename_expr(sc, rmap, mmap);
+                          let ren_arm = func(arm):
+                                            match (arm) with:
+                                            | (p, b) ->
+                                                val sh = collect_pat_names(p, []);
+                                                return (p, rename_expr(b, filter_rmap(sh, rmap), filter_mod_map(sh, mmap)));
+                          val arms1 = core.list_map(ren_arm, arms);
+                          return EMatch(sc1, arms1);
+                      | EAnnot(x, te) -> return EAnnot(rename_expr(x, rmap, mmap), te);
+                      | EStructLit(sn, fs) ->
+                          return EStructLit(sn, core.list_map(func(kv): match (kv) with: | (fnm, fv) -> return (fnm, rename_expr(fv, rmap, mmap)), fs));
+                      | EFieldSet(obj, fld, rhs) -> return EFieldSet(rename_expr(obj, rmap, mmap), fld, rename_expr(rhs, rmap, mmap));
+                      | ENew(x) -> return ENew(rename_expr(x, rmap, mmap));
+                      | EClose(x) -> return EClose(rename_expr(x, rmap, mmap));
+                      | EScopeDefer(a, b) -> return EScopeDefer(rename_expr(a, rmap, mmap), rename_expr(b, rmap, mmap));
+                      | EDerefSet(p, v) -> return EDerefSet(rename_expr(p, rmap, mmap), rename_expr(v, rmap, mmap));
+                      | EPtrFieldGet(p, fld) -> return EPtrFieldGet(rename_expr(p, rmap, mmap), fld);
+                      | EPtrFieldSet(p, fld, rhs) -> return EPtrFieldSet(rename_expr(p, rmap, mmap), fld, rename_expr(rhs, rmap, mmap));
+                      | _ -> return e;
 
-let contains_str s xs = core.list_any (func x -> x == s) xs
+let contains_str = func(s, xs):
+                       return core.list_any(func(x): return x == s, xs);
 
-let rec is_fallible_fn e =
-  match e with
-  | EFn _ _ body -> is_fallible_fn body
-  | EAnnot _ (TEFallible _) -> true
-  | _ -> false
+let is_fallible_fn = func(e):
+                         match (e) with:
+                         | EFn(_, _, body) -> return is_fallible_fn(body);
+                         | EAnnot(_, TEFallible(_)) -> return true;
+                         | _ -> return false;
 
--- State: (next_mod_id, loaded_mods [(path, export_list)], seen_types [name], seen_structs [name], out_stmts)
-let append_main stmts =
-  let rec entry xs found =
-    match xs with
-    | [] ->
-        (match found with
-        | None -> panic "program requires a main function"
-        | Some (arg, is_fallible) ->
-            let call_main = EApp (EVar "main") arg in
-            let main_stmt =
-              if is_fallible then
-                SExpr (EApp (EVar "__check_fallible_main") (EAnnot call_main (TEFallible (TECon "Unit" []))))
-              else
-                SExpr (EAnnot call_main (TECon "Unit" []))
-            in
-            list_snoc stmts main_stmt)
-    | (SLet _ (PVar "main") fn) :: rest ->
-        let arg = match fn with
-                  | EFn PUnit _ _ -> EUnit
-                  | EFn (PVar _) (Some (TECon "List" [TECon name []])) _ ->
-                      if name == "String" || name == "string" then EApp (EVar "cli_args") EUnit
-                      else panic "main parameter must have type string[]"
-                  | _ -> panic "expected main() or main(args:string[])"
-        in
-        let is_fallible = is_fallible_fn fn in
-        (match found with
-        | Some _ -> panic "duplicate main function"
-        | None -> entry rest (Some (arg, is_fallible)))
-    | other :: rest ->
-        (match other with
-        | SExpr _ -> panic "executable statements belong inside main"
-        | SDefer _ -> panic "defer belongs inside a function"
-        | _ -> entry rest found)
-  in
-  entry stmts None
+let append_main = func(stmts):
+                      let entry = func(xs, found):
+                                      match (xs) with:
+                                      | [] ->
+                                          match (found) with:
+                                          | None -> return panic("program requires a main function");
+                                          | Some((arg, is_fallible)) ->
+                                              val call_main = EApp(EVar("main"), arg);
+                                              val main_stmt =
+                                                  if (is_fallible):
+                                                      SExpr(EApp(EVar("__check_fallible_main"), EAnnot(call_main, TEFallible(TECon("Unit", [])))));
+                                                  else:
+                                                      SExpr(EAnnot(call_main, TECon("Unit", [])));
+                                              return list_snoc(stmts, main_stmt);
+                                      | SLet(_, PVar("main"), fn) :: rest ->
+                                          val arg =
+                                              match (fn) with:
+                                              | EFn(PUnit, _, _) -> EUnit
+                                              | EFn(PVar(_), Some(TECon("List", [TECon(name, [])])), _) ->
+                                                  if (name == "String" || name == "string"): EApp(EVar("cli_args"), EUnit)
+                                                  else: panic("main parameter must have type string[]");
+                                              | _ -> panic("expected main() or main(args:string[])");
+                                          val is_fallible = is_fallible_fn(fn);
+                                          match (found) with:
+                                          | Some(_) -> return panic("duplicate main function");
+                                          | None -> return entry(rest, Some((arg, is_fallible)));
+                                      | other :: rest ->
+                                          match (other) with:
+                                          | SExpr(_) -> return panic("executable statements belong inside main");
+                                          | SDefer(_) -> return panic("defer belongs inside a function");
+                                          | _ -> return entry(rest, found);
+                      return entry(stmts, None);
 
-let bundle_mode_pkgs strict entry_file stdlib_dir pkg_roots =
-  let rec load_file fpath is_entry strict_file st =
-    let norm = normalize_path fpath in
-    let (mid_cur, loaded0, stypes0, sstructs0, out0) = st in
-    let cached = if is_entry then None else lookup_assoc norm loaded0 in
-    match cached with
-    | Some exps -> (exps, st)
-    | None ->
-        let mod_id = mid_cur in
-        let prefix = if is_entry then "" else "__m" ++ to_string mod_id ++ "_" in
-        let st1 = (mid_cur + 1, loaded0, stypes0, sstructs0, out0) in
-        let src = read_file norm in
-        let toks = lex.lex_source_mode strict_file src in
-        let parsed = prs.parse_program_mode strict_file toks in
-        let raw_stmts = if strict_file && is_entry then append_main parsed else parsed in
-        let rec proc_stmts i s_acc rmap mmap exports cur_st =
-          if i >= list_len raw_stmts then (list_rev s_acc, list_rev exports, cur_st)
-          else
-            match list_nth raw_stmts i with
-            | SType tname ctors ->
-                let (_, _, tys, _, _) = cur_st in
-                let ctor_exps = core.list_map (func c -> match c with | (cn, _) -> (cn, ECtor cn)) ctors in
-                let next_exp = list_append (list_rev ctor_exps) exports in
-                if contains_str tname tys then
-                  proc_stmts (i + 1) s_acc rmap mmap next_exp cur_st
-                else
-                  let st_n = match cur_st with | (a, b, c, d, e) -> (a, b, tname :: c, d, e) in
-                  proc_stmts (i + 1) (SType tname ctors :: s_acc) rmap mmap next_exp st_n
-            | SUnion tname members ->
-                let (_, _, tys, _, _) = cur_st in
-                let ctor_exps =
-                  core.list_foldl (func acc m ->
-                    match m with
-                    | UMCtor cn _ -> (cn, ECtor cn) :: acc
-                    | UMType _ -> acc
-                  ) [] members
-                in
-                let next_exp = list_append ctor_exps exports in
-                if contains_str tname tys then
-                  proc_stmts (i + 1) s_acc rmap mmap next_exp cur_st
-                else
-                  let st_n = match cur_st with | (a, b, c, d, e) -> (a, b, tname :: c, d, e) in
-                  proc_stmts (i + 1) (SUnion tname members :: s_acc) rmap mmap next_exp st_n
-            | SStruct sname fdecls ->
-                let (_, _, _, sts, _) = cur_st in
-                if contains_str sname sts then
-                  proc_stmts (i + 1) s_acc rmap mmap exports cur_st
-                else
-                  let st_n = match cur_st with | (a, b, c, d, e) -> (a, b, c, sname :: d, e) in
-                  proc_stmts (i + 1) (SStruct sname fdecls :: s_acc) rmap mmap exports st_n
-            | SLet is_rec pat val_e ->
-                (match val_e with
-                | EImport spec ->
-                    let target = resolve_import_with_pkgs spec norm stdlib_dir pkg_roots in
-                    let (dep_exps, next_st) = load_file target false (strict_file && not (starts_with spec "std/")) cur_st in
-                    let alias = match pat with | PVar nm -> nm | _ -> panic "import requires variable name" in
-                    let mmap1 = (alias, dep_exps) :: mmap in
-                    proc_stmts (i + 1) s_acc rmap mmap1 exports next_st
-                | _ ->
-                    let names = collect_pat_names pat [] in
-                    let new_pairs =
-                      if prefix == "" then []
-                      else core.list_map (func nm -> (nm, prefix ++ nm)) names
-                    in
-                    let rmap_after = list_append new_pairs rmap in
-                    let rmap_val = if is_rec then rmap_after else rmap in
-                    let val1 = rename_expr val_e rmap_val mmap in
-                    let rec ren_pat p =
-                      match p with
-                      | PVar nm -> PVar (lookup_rmap nm rmap_after)
-                      | PTuple ps -> PTuple (core.list_map ren_pat ps)
-                      | PList ps -> PList (core.list_map ren_pat ps)
-                      | PCons h t -> PCons (ren_pat h) (ren_pat t)
-                      | PCtor c ps -> PCtor c (core.list_map ren_pat ps)
-                      | _ -> p
-                    in
-                    let pat1 = if prefix == "" then pat else ren_pat pat in
-                    let new_exps =
-                      core.list_map (func nm -> (nm, EVar (lookup_rmap nm rmap_after))) names
-                    in
-                    proc_stmts (i + 1) (SLet is_rec pat1 val1 :: s_acc) rmap_after mmap (list_append (list_rev new_exps) exports) cur_st)
-            | SVar pat val_e ->
-                let names = collect_pat_names pat [] in
-                let new_pairs =
-                  if prefix == "" then []
-                  else core.list_map (func nm -> (nm, prefix ++ nm)) names
-                in
-                let rmap_after = list_append new_pairs rmap in
-                let val1 = rename_expr val_e rmap mmap in
-                let rec ren_pat p =
-                  match p with
-                  | PVar nm -> PVar (lookup_rmap nm rmap_after)
-                  | PTuple ps -> PTuple (core.list_map ren_pat ps)
-                  | PList ps -> PList (core.list_map ren_pat ps)
-                  | PCons h t -> PCons (ren_pat h) (ren_pat t)
-                  | PCtor c ps -> PCtor c (core.list_map ren_pat ps)
-                  | _ -> p
-                in
-                let pat1 = if prefix == "" then pat else ren_pat pat in
-                let new_exps =
-                  core.list_map (func nm -> (nm, EVar (lookup_rmap nm rmap_after))) names
-                in
-                proc_stmts (i + 1) (SVar pat1 val1 :: s_acc) rmap_after mmap (list_append (list_rev new_exps) exports) cur_st
-            | SDefer act ->
-                let act1 = rename_expr act rmap mmap in
-                proc_stmts (i + 1) (SDefer act1 :: s_acc) rmap mmap exports cur_st
-            | SExpr ex ->
-                let ex1 = rename_expr ex rmap mmap in
-                proc_stmts (i + 1) (SExpr ex1 :: s_acc) rmap mmap exports cur_st
-            | SExtern nm c_sym ptes ret_te ->
-                let full_nm = if prefix == "" then nm else prefix ++ nm in
-                let rmap_after = if prefix == "" then rmap else (nm, full_nm) :: rmap in
-                let new_exp = (nm, EVar full_nm) in
-                proc_stmts (i + 1) (SExtern full_nm c_sym ptes ret_te :: s_acc) rmap_after mmap (new_exp :: exports) cur_st
-        in
-        let (mod_stmts, mod_exps, st2) = proc_stmts 0 [] [] [] [] st1 in
-        let (a2, b2, c2, d2, outs2) = st2 in
-        let b3 = if is_entry then b2 else (norm, mod_exps) :: b2 in
-        let final_stmts = list_append outs2 mod_stmts in
-        (mod_exps, (a2, b3, c2, d2, final_stmts))
-  in
-  let (_, (_, _, _, _, all_stmts)) = load_file entry_file true strict (0, [], [], [], []) in
-  all_stmts
+let bundle_mode_pkgs = func(strict, entry_file, stdlib_dir, pkg_roots):
+                           let load_file = func(fpath, is_entry, strict_file, st):
+                                               val norm = normalize_path(fpath);
+                                               val (mid_cur, loaded0, stypes0, sstructs0, out0) = st;
+                                               val cached = if (is_entry): None else: lookup_assoc(norm, loaded0);
+                                               match (cached) with:
+                                               | Some(exps) -> return (exps, st);
+                                               | None ->
+                                                   val mod_id = mid_cur;
+                                                   val prefix = if (is_entry): "" else: "__m" ++ to_string(mod_id) ++ "_";
+                                                   val st1 = (mid_cur + 1, loaded0, stypes0, sstructs0, out0);
+                                                   val src = read_file(norm);
+                                                   val toks = lex.lex_source_mode(strict_file, src);
+                                                   val parsed = prs.parse_program_mode(strict_file, toks);
+                                                   val raw_stmts = if (strict_file && is_entry): append_main(parsed) else: parsed;
+                                                   let proc_stmts = func(i, s_acc, rmap, mmap, exports, cur_st):
+                                                                        if (i >= list_len(raw_stmts)):
+                                                                            return (list_rev(s_acc), list_rev(exports), cur_st);
+                                                                        else:
+                                                                            match (list_nth(raw_stmts, i)) with:
+                                                                            | SType(tname, ctors) ->
+                                                                                val (_, _, tys, _, _) = cur_st;
+                                                                                val ctor_exps = core.list_map(func(c): match (c) with: | (cn, _) -> return (cn, ECtor(cn)), ctors);
+                                                                                val next_exp = list_append(list_rev(ctor_exps), exports);
+                                                                                if (contains_str(tname, tys)):
+                                                                                    return proc_stmts(i + 1, s_acc, rmap, mmap, next_exp, cur_st);
+                                                                                else:
+                                                                                    val st_n = match (cur_st) with: | (a, b, c, d, e) -> (a, b, tname :: c, d, e);
+                                                                                    return proc_stmts(i + 1, SType(tname, ctors) :: s_acc, rmap, mmap, next_exp, st_n);
+                                                                            | SUnion(tname, members) ->
+                                                                                val (_, _, tys, _, _) = cur_st;
+                                                                                let add_u_ctor = func(acc, m):
+                                                                                                     match (m) with:
+                                                                                                     | UMCtor(cn, _) -> return (cn, ECtor(cn)) :: acc;
+                                                                                                     | UMType(_) -> return acc;
+                                                                                val ctor_exps = core.list_foldl(add_u_ctor, [], members);
+                                                                                val next_exp = list_append(ctor_exps, exports);
+                                                                                if (contains_str(tname, tys)):
+                                                                                    return proc_stmts(i + 1, s_acc, rmap, mmap, next_exp, cur_st);
+                                                                                else:
+                                                                                    val st_n = match (cur_st) with: | (a, b, c, d, e) -> (a, b, tname :: c, d, e);
+                                                                                    return proc_stmts(i + 1, SUnion(tname, members) :: s_acc, rmap, mmap, next_exp, st_n);
+                                                                            | SStruct(sname, fdecls) ->
+                                                                                val (_, _, _, sts, _) = cur_st;
+                                                                                if (contains_str(sname, sts)):
+                                                                                    return proc_stmts(i + 1, s_acc, rmap, mmap, exports, cur_st);
+                                                                                else:
+                                                                                    val st_n = match (cur_st) with: | (a, b, c, d, e) -> (a, b, c, sname :: d, e);
+                                                                                    return proc_stmts(i + 1, SStruct(sname, fdecls) :: s_acc, rmap, mmap, exports, st_n);
+                                                                            | SLet(is_rec, pat, val_e) ->
+                                                                                match (val_e) with:
+                                                                                | EImport(spec) ->
+                                                                                    val target = resolve_import_with_pkgs(spec, norm, stdlib_dir, pkg_roots);
+                                                                                    val (dep_exps, next_st) = load_file(target, false, strict_file, cur_st);
+                                                                                    val alias = match (pat) with: | PVar(nm) -> nm | _ -> panic("import requires variable name");
+                                                                                    val mmap1 = (alias, dep_exps) :: mmap;
+                                                                                    return proc_stmts(i + 1, s_acc, rmap, mmap1, exports, next_st);
+                                                                                | _ ->
+                                                                                    val names = collect_pat_names(pat, []);
+                                                                                    val new_pairs =
+                                                                                        if (prefix == ""): []
+                                                                                        else: core.list_map(func(nm): return (nm, prefix ++ nm), names);
+                                                                                    val rmap_after = list_append(new_pairs, rmap);
+                                                                                    val rmap_val = if (is_rec): rmap_after else: rmap;
+                                                                                    val val1 = rename_expr(val_e, rmap_val, mmap);
+                                                                                    let ren_pat = func(p):
+                                                                                                      match (p) with:
+                                                                                                      | PVar(nm) -> return PVar(lookup_rmap(nm, rmap_after));
+                                                                                                      | PTuple(ps) -> return PTuple(core.list_map(ren_pat, ps));
+                                                                                                      | PList(ps) -> return PList(core.list_map(ren_pat, ps));
+                                                                                                      | PCons(h, t) -> return PCons(ren_pat(h), ren_pat(t));
+                                                                                                      | PCtor(c, ps) -> return PCtor(c, core.list_map(ren_pat, ps));
+                                                                                                      | _ -> return p;
+                                                                                    val pat1 = if (prefix == ""): pat else: ren_pat(pat);
+                                                                                    val new_exps = core.list_map(func(nm): return (nm, EVar(lookup_rmap(nm, rmap_after))), names);
+                                                                                    return proc_stmts(i + 1, SLet(is_rec, pat1, val1) :: s_acc, rmap_after, mmap, list_append(list_rev(new_exps), exports), cur_st);
+                                                                            | SVar(pat, val_e) ->
+                                                                                val names = collect_pat_names(pat, []);
+                                                                                val new_pairs =
+                                                                                    if (prefix == ""): []
+                                                                                    else: core.list_map(func(nm): return (nm, prefix ++ nm), names);
+                                                                                val rmap_after = list_append(new_pairs, rmap);
+                                                                                val val1 = rename_expr(val_e, rmap, mmap);
+                                                                                let ren_pat = func(p):
+                                                                                                  match (p) with:
+                                                                                                  | PVar(nm) -> return PVar(lookup_rmap(nm, rmap_after));
+                                                                                                  | PTuple(ps) -> return PTuple(core.list_map(ren_pat, ps));
+                                                                                                  | PList(ps) -> return PList(core.list_map(ren_pat, ps));
+                                                                                                  | PCons(h, t) -> return PCons(ren_pat(h), ren_pat(t));
+                                                                                                  | PCtor(c, ps) -> return PCtor(c, core.list_map(ren_pat, ps));
+                                                                                                  | _ -> return p;
+                                                                                val pat1 = if (prefix == ""): pat else: ren_pat(pat);
+                                                                                val new_exps = core.list_map(func(nm): return (nm, EVar(lookup_rmap(nm, rmap_after))), names);
+                                                                                return proc_stmts(i + 1, SVar(pat1, val1) :: s_acc, rmap_after, mmap, list_append(list_rev(new_exps), exports), cur_st);
+                                                                            | SDefer(act) ->
+                                                                                val act1 = rename_expr(act, rmap, mmap);
+                                                                                return proc_stmts(i + 1, SDefer(act1) :: s_acc, rmap, mmap, exports, cur_st);
+                                                                            | SExpr(ex) ->
+                                                                                val ex1 = rename_expr(ex, rmap, mmap);
+                                                                                return proc_stmts(i + 1, SExpr(ex1) :: s_acc, rmap, mmap, exports, cur_st);
+                                                                            | SExtern(nm, c_sym, ptes, ret_te) ->
+                                                                                val full_nm = if (prefix == ""): nm else: prefix ++ nm;
+                                                                                val rmap_after = if (prefix == ""): rmap else: (nm, full_nm) :: rmap;
+                                                                                val new_exp = (nm, EVar(full_nm));
+                                                                                return proc_stmts(i + 1, SExtern(full_nm, c_sym, ptes, ret_te) :: s_acc, rmap_after, mmap, new_exp :: exports, cur_st);
+                                                   val (mod_stmts, mod_exps, st2) = proc_stmts(0, [], [], [], [], st1);
+                                                   val (a2, b2, c2, d2, outs2) = st2;
+                                                   val b3 = if (is_entry): b2 else: (norm, mod_exps) :: b2;
+                                                   val final_stmts = list_append(outs2, mod_stmts);
+                                                   return (mod_exps, (a2, b3, c2, d2, final_stmts));
+                           val (_, (_, _, _, _, all_stmts)) = load_file(entry_file, true, strict, (0, [], [], [], []));
+                           return all_stmts;
 
-let bundle_mode strict entry_file stdlib_dir = bundle_mode_pkgs strict entry_file stdlib_dir []
+let bundle_mode = func(strict, entry_file, stdlib_dir):
+                      return bundle_mode_pkgs(strict, entry_file, stdlib_dir, []);
 
-let bundle_entry entry_file stdlib_dir = bundle_mode false entry_file stdlib_dir
+let bundle_entry = func(entry_file, stdlib_dir):
+                       return bundle_mode(false, entry_file, stdlib_dir);

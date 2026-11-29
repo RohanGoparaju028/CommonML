@@ -1,913 +1,1017 @@
--- Stage 2 CommonML Hindley-Milner Type Checker written in CommonML
-let core = import "std/core"
-let ast = import "ast.cml"
+-- CommonML Hindley-Milner Type Checker written in CommonML
+let core = import "std/core";
+let ast = import "ast.cml";
 
-type BTy =
-  | BTInt
-  | BTFixed String
-  | BTIntLit Int
-  | BTFloat
-  | BTFixedFloat String
-  | BTBool
-  | BTString
-  | BTUnit
-  | BTVar Int
-  | BTList BTy
-  | BTVector BTy
-  | BTDict BTy BTy
-  | BTSet BTy
-  | BTTuple (List BTy)
-  | BTFun BTy BTy
-  | BTAdt String
-  | BTPtr BTy
-  | BTFallible BTy
+let BTy = type:
+            BTInt
+            BTFixed(String)
+            BTIntLit(Int)
+            BTFloat
+            BTFixedFloat(String)
+            BTBool
+            BTString
+            BTUnit
+            BTVar(Int)
+            BTList(BTy)
+            BTVector(BTy)
+            BTDict(BTy, BTy)
+            BTSet(BTy)
+            BTTuple((List BTy))
+            BTFun(BTy, BTy)
+            BTAdt(String)
+            BTPtr(BTy)
+            BTFallible(BTy)
 
-type BScheme = BSch (List Int) BTy | BMutable BTy
+let BScheme = type:
+                BSch((List Int), BTy)
+                BMutable(BTy)
 
-let rec ty_to_str t =
-  match t with
-  | BTInt -> "Int"
-  | BTFixed nm -> nm
-  | BTIntLit _ -> "Int"
-  | BTFloat -> "Float"
-  | BTFixedFloat nm -> nm
-  | BTBool -> "Bool"
-  | BTString -> "String"
-  | BTUnit -> "Unit"
-  | BTVar id -> "'t" ++ to_string id
-  | BTList inner -> "List " ++ ty_to_str inner
-  | BTVector inner -> "Vector " ++ ty_to_str inner
-  | BTDict k v -> "Dict " ++ ty_to_str k ++ " " ++ ty_to_str v
-  | BTSet inner -> "Set " ++ ty_to_str inner
-  | BTTuple elems ->
-      let rec go i acc =
-        if i >= list_len elems then acc ++ ")"
-        else
-          let sep = if i == 0 then "" else " * " in
-          go (i + 1) (acc ++ sep ++ ty_to_str (list_nth elems i))
-      in
-      go 0 "("
-  | BTFun a b -> "(" ++ ty_to_str a ++ " -> " ++ ty_to_str b ++ ")"
-  | BTAdt nm -> nm
-  | BTPtr inner -> "*" ++ ty_to_str inner
-  | BTFallible inner -> "!" ++ ty_to_str inner
+let ty_to_str = func(t):
+                    match (t) with:
+                    | BTInt -> return "Int";
+                    | BTFixed(nm) -> return nm;
+                    | BTIntLit(_) -> return "Int";
+                    | BTFloat -> return "Float";
+                    | BTFixedFloat(nm) -> return nm;
+                    | BTBool -> return "Bool";
+                    | BTString -> return "String";
+                    | BTUnit -> return "Unit";
+                    | BTVar(id) -> return "'t" ++ to_string(id);
+                    | BTList(inner) -> return "List " ++ ty_to_str(inner);
+                    | BTVector(inner) -> return "Vector " ++ ty_to_str(inner);
+                    | BTDict(k, v) -> return "Dict " ++ ty_to_str(k) ++ " " ++ ty_to_str(v);
+                    | BTSet(inner) -> return "Set " ++ ty_to_str(inner);
+                    | BTTuple(elems) ->
+                        let go = func(i, acc):
+                                     if (i >= list_len(elems)):
+                                         return acc ++ ")";
+                                     else:
+                                         val sep = if (i == 0): "" else: " * ";
+                                         return go(i + 1, acc ++ sep ++ ty_to_str(list_nth(elems, i)));
+                        return go(0, "(");
+                    | BTFun(a, b) -> return "(" ++ ty_to_str(a) ++ " -> " ++ ty_to_str(b) ++ ")";
+                    | BTAdt(nm) -> return nm;
+                    | BTPtr(inner) -> return "*" ++ ty_to_str(inner);
+                    | BTFallible(inner) -> return "!" ++ ty_to_str(inner);
 
-let is_fixed_int_name nm =
-  (nm == "i8" || nm == "i16" || nm == "i32" || nm == "i64" || nm == "isize" ||
-   nm == "u8" || nm == "u16" || nm == "u32" || nm == "u64" || nm == "usize")
+let is_fixed_int_name = func(nm):
+                            return (nm == "i8" || nm == "i16" || nm == "i32" || nm == "i64" || nm == "isize" ||
+                                nm == "u8" || nm == "u16" || nm == "u32" || nm == "u64" || nm == "usize");
 
-let is_fixed_float_name nm = nm == "f32" || nm == "f64"
+let is_fixed_float_name = func(nm):
+                              return nm == "f32" || nm == "f64";
 
-let rec subst_lookup id subst =
-  match subst with
-  | [] -> None
-  | (k, v) :: rest -> if k == id then Some v else subst_lookup id rest
+let subst_lookup = func(id, subst):
+                       match (subst) with:
+                       | [] -> return None;
+                       | (k, v) :: rest ->
+                           if (k == id):
+                               return Some(v);
+                           else:
+                               return subst_lookup(id, rest);
 
-let rec apply_ty subst t =
-  match t with
-  | BTVar id ->
-      (match subst_lookup id subst with
-      | None -> t
-      | Some t2 -> apply_ty subst t2)
-  | BTIntLit id ->
-      (match subst_lookup id subst with
-      | None -> t
-      | Some t2 -> apply_ty subst t2)
-  | BTList inner -> BTList (apply_ty subst inner)
-  | BTVector inner -> BTVector (apply_ty subst inner)
-  | BTDict k v -> BTDict (apply_ty subst k) (apply_ty subst v)
-  | BTSet inner -> BTSet (apply_ty subst inner)
-  | BTTuple elems -> BTTuple (core.list_map (func e -> apply_ty subst e) elems)
-  | BTFun a b -> BTFun (apply_ty subst a) (apply_ty subst b)
-  | BTPtr inner -> BTPtr (apply_ty subst inner)
-  | BTFallible inner -> BTFallible (apply_ty subst inner)
-  | _ -> t
+let apply_ty = func(subst, t):
+                   match (t) with:
+                   | BTVar(id) ->
+                       match (subst_lookup(id, subst)) with:
+                       | None -> return t;
+                       | Some(t2) -> return apply_ty(subst, t2);
+                   | BTIntLit(id) ->
+                       match (subst_lookup(id, subst)) with:
+                       | None -> return t;
+                       | Some(t2) -> return apply_ty(subst, t2);
+                   | BTList(inner) -> return BTList(apply_ty(subst, inner));
+                   | BTVector(inner) -> return BTVector(apply_ty(subst, inner));
+                   | BTDict(k, v) -> return BTDict(apply_ty(subst, k), apply_ty(subst, v));
+                   | BTSet(inner) -> return BTSet(apply_ty(subst, inner));
+                   | BTTuple(elems) -> return BTTuple(core.list_map(func(e): return apply_ty(subst, e), elems));
+                   | BTFun(a, b) -> return BTFun(apply_ty(subst, a), apply_ty(subst, b));
+                   | BTPtr(inner) -> return BTPtr(apply_ty(subst, inner));
+                   | BTFallible(inner) -> return BTFallible(apply_ty(subst, inner));
+                   | _ -> return t;
 
-let rec occurs_in id subst t =
-  match apply_ty subst t with
-  | BTVar v -> v == id
-  | BTList inner -> occurs_in id subst inner
-  | BTVector inner -> occurs_in id subst inner
-  | BTDict k v -> occurs_in id subst k || occurs_in id subst v
-  | BTSet inner -> occurs_in id subst inner
-  | BTTuple elems -> core.list_any (func e -> occurs_in id subst e) elems
-  | BTFun a b -> occurs_in id subst a || occurs_in id subst b
-  | BTPtr inner -> occurs_in id subst inner
-  | BTFallible inner -> occurs_in id subst inner
-  | _ -> false
+let occurs_in = func(id, subst, t):
+                    match (apply_ty(subst, t)) with:
+                    | BTVar(v) -> return v == id;
+                    | BTList(inner) -> return occurs_in(id, subst, inner);
+                    | BTVector(inner) -> return occurs_in(id, subst, inner);
+                    | BTDict(k, v) -> return occurs_in(id, subst, k) || occurs_in(id, subst, v);
+                    | BTSet(inner) -> return occurs_in(id, subst, inner);
+                    | BTTuple(elems) -> return core.list_any(func(e): return occurs_in(id, subst, e), elems);
+                    | BTFun(a, b) -> return occurs_in(id, subst, a) || occurs_in(id, subst, b);
+                    | BTPtr(inner) -> return occurs_in(id, subst, inner);
+                    | BTFallible(inner) -> return occurs_in(id, subst, inner);
+                    | _ -> return false;
 
-let is_int_family t =
-  match t with
-  | BTInt -> true
-  | BTFixed _ -> true
-  | BTIntLit _ -> true
-  | _ -> false
+let is_int_family = func(t):
+                        match (t) with:
+                        | BTInt -> return true;
+                        | BTFixed(_) -> return true;
+                        | BTIntLit(_) -> return true;
+                        | _ -> return false;
 
-let is_float_family t =
-  match t with
-  | BTFloat -> true
-  | BTFixedFloat _ -> true
-  | _ -> false
+let is_float_family = func(t):
+                          match (t) with:
+                          | BTFloat -> return true;
+                          | BTFixedFloat(_) -> return true;
+                          | _ -> return false;
 
-let rec unify_ty a b subst =
-  let ra = apply_ty subst a in
-  let rb = apply_ty subst b in
-  match (ra, rb) with
-  | (BTInt, BTInt) -> subst
-  | (BTFixed n1, BTFixed n2) ->
-      if n1 == n2 then subst else panic ("stage2 type error: width mismatch " ++ n1 ++ " vs " ++ n2)
-  | (BTIntLit id1, BTIntLit id2) ->
-      if id1 == id2 then subst else (id1, rb) :: subst
-  | (BTVar id1, BTVar id2) ->
-      if id1 == id2 then subst else (id1, rb) :: subst
-  | (BTVar id, _) ->
-      if occurs_in id subst rb then panic "stage2 type error: occurs check failed"
-      else (id, rb) :: subst
-  | (_, BTVar id) ->
-      if occurs_in id subst ra then panic "stage2 type error: occurs check failed"
-      else (id, ra) :: subst
-  | (BTIntLit id, other) ->
-      if is_int_family other then (id, other) :: subst
-      else panic ("stage2 type error: cannot unify Int literal with " ++ ty_to_str other)
-  | (other, BTIntLit id) ->
-      if is_int_family other then (id, other) :: subst
-      else panic ("stage2 type error: cannot unify " ++ ty_to_str other ++ " with Int literal")
-  | (BTFixedFloat n1, BTFixedFloat n2) ->
-      if n1 == n2 then subst else panic ("stage2 type error: float width mismatch " ++ n1 ++ " vs " ++ n2)
-  | (BTBool, BTBool) -> subst
-  | (BTString, BTString) -> subst
-  | (BTUnit, BTUnit) -> subst
-  | (BTAdt n1, BTAdt n2) ->
-      if n1 == n2 then subst
-      else panic ("stage2 type error: cannot unify " ++ n1 ++ " with " ++ n2)
-  | (BTFloat, BTFloat) -> subst
-  | (BTList l1, BTList l2) -> unify_ty l1 l2 subst
-  | (BTVector v1, BTVector v2) -> unify_ty v1 v2 subst
-  | (BTDict k1 v1, BTDict k2 v2) -> unify_ty v1 v2 (unify_ty k1 k2 subst)
-  | (BTSet s1, BTSet s2) -> unify_ty s1 s2 subst
-  | (BTPtr p1, BTPtr p2) -> unify_ty p1 p2 subst
-  | (BTFallible f1, BTFallible f2) -> unify_ty f1 f2 subst
-  | (BTFun a1 b1, BTFun a2 b2) ->
-      let s1 = unify_ty a1 a2 subst in
-      unify_ty b1 b2 s1
-  | (BTTuple es1, BTTuple es2) ->
-      if list_len es1 != list_len es2 then panic "stage2 type error: tuple arity mismatch"
-      else
-        let rec go i s =
-          if i >= list_len es1 then s
-          else go (i + 1) (unify_ty (list_nth es1 i) (list_nth es2 i) s)
-        in
-        go 0 subst
-  | _ -> panic ("stage2 type error: cannot unify " ++ ty_to_str ra ++ " with " ++ ty_to_str rb)
+let unify_ty = func(a, b, subst):
+                   val ra = apply_ty(subst, a);
+                   val rb = apply_ty(subst, b);
+                   match ((ra, rb)) with:
+                   | (BTInt, BTInt) -> return subst;
+                   | (BTFixed(n1), BTFixed(n2)) ->
+                       if (n1 == n2):
+                           return subst;
+                       else:
+                           return panic("stage2 type error: width mismatch " ++ n1 ++ " vs " ++ n2);
+                   | (BTIntLit(id1), BTIntLit(id2)) ->
+                       if (id1 == id2):
+                           return subst;
+                       else:
+                           return (id1, rb) :: subst;
+                   | (BTVar(id1), BTVar(id2)) ->
+                       if (id1 == id2):
+                           return subst;
+                       else:
+                           return (id1, rb) :: subst;
+                   | (BTVar(id), _) ->
+                       if (occurs_in(id, subst, rb)):
+                           return panic("stage2 type error: occurs check failed");
+                       else:
+                           return (id, rb) :: subst;
+                   | (_, BTVar(id)) ->
+                       if (occurs_in(id, subst, ra)):
+                           return panic("stage2 type error: occurs check failed");
+                       else:
+                           return (id, ra) :: subst;
+                   | (BTIntLit(id), other) ->
+                       if (is_int_family(other)):
+                           return (id, other) :: subst;
+                       else:
+                           return panic("stage2 type error: cannot unify Int literal with " ++ ty_to_str(other));
+                   | (other, BTIntLit(id)) ->
+                       if (is_int_family(other)):
+                           return (id, other) :: subst;
+                       else:
+                           return panic("stage2 type error: cannot unify " ++ ty_to_str(other) ++ " with Int literal");
+                   | (BTFixedFloat(n1), BTFixedFloat(n2)) ->
+                       if (n1 == n2):
+                           return subst;
+                       else:
+                           return panic("stage2 type error: float width mismatch " ++ n1 ++ " vs " ++ n2);
+                   | (BTBool, BTBool) -> return subst;
+                   | (BTString, BTString) -> return subst;
+                   | (BTUnit, BTUnit) -> return subst;
+                   | (BTAdt(n1), BTAdt(n2)) ->
+                       if (n1 == n2):
+                           return subst;
+                       else:
+                           return panic("stage2 type error: cannot unify " ++ n1 ++ " with " ++ n2);
+                   | (BTFloat, BTFloat) -> return subst;
+                   | (BTList(l1), BTList(l2)) -> return unify_ty(l1, l2, subst);
+                   | (BTVector(v1), BTVector(v2)) -> return unify_ty(v1, v2, subst);
+                   | (BTDict(k1, v1), BTDict(k2, v2)) -> return unify_ty(v1, v2, unify_ty(k1, k2, subst));
+                   | (BTSet(s1), BTSet(s2)) -> return unify_ty(s1, s2, subst);
+                   | (BTPtr(p1), BTPtr(p2)) -> return unify_ty(p1, p2, subst);
+                   | (BTFallible(f1), BTFallible(f2)) -> return unify_ty(f1, f2, subst);
+                   | (BTFun(a1, b1), BTFun(a2, b2)) ->
+                       val s1 = unify_ty(a1, a2, subst);
+                       return unify_ty(b1, b2, s1);
+                   | (BTTuple(es1), BTTuple(es2)) ->
+                       if (list_len(es1) != list_len(es2)):
+                           return panic("stage2 type error: tuple arity mismatch");
+                       else:
+                           let go = func(i, s):
+                                        if (i >= list_len(es1)):
+                                            return s;
+                                        else:
+                                            return go(i + 1, unify_ty(list_nth(es1, i), list_nth(es2, i), s));
+                           return go(0, subst);
+                   | _ -> return panic("stage2 type error: cannot unify " ++ ty_to_str(ra) ++ " with " ++ ty_to_str(rb));
 
-let rec default_int_lits t =
-  match t with
-  | BTIntLit _ -> BTInt
-  | BTList inner -> BTList (default_int_lits inner)
-  | BTVector inner -> BTVector (default_int_lits inner)
-  | BTDict k v -> BTDict (default_int_lits k) (default_int_lits v)
-  | BTSet inner -> BTSet (default_int_lits inner)
-  | BTTuple elems -> BTTuple (core.list_map default_int_lits elems)
-  | BTFun a b -> BTFun (default_int_lits a) (default_int_lits b)
-  | BTPtr inner -> BTPtr (default_int_lits inner)
-  | BTFallible inner -> BTFallible (default_int_lits inner)
-  | _ -> t
+let default_int_lits = func(t):
+                           match (t) with:
+                           | BTIntLit(_) -> return BTInt;
+                           | BTList(inner) -> return BTList(default_int_lits(inner));
+                           | BTVector(inner) -> return BTVector(default_int_lits(inner));
+                           | BTDict(k, v) -> return BTDict(default_int_lits(k), default_int_lits(v));
+                           | BTSet(inner) -> return BTSet(default_int_lits(inner));
+                           | BTTuple(elems) -> return BTTuple(core.list_map(default_int_lits, elems));
+                           | BTFun(a, b) -> return BTFun(default_int_lits(a), default_int_lits(b));
+                           | BTPtr(inner) -> return BTPtr(default_int_lits(inner));
+                           | BTFallible(inner) -> return BTFallible(default_int_lits(inner));
+                           | _ -> return t;
 
-let rec free_vars_skip subst qvars t acc =
-  match t with
-  | BTVar id ->
-      if core.list_any (func q -> q == id) qvars then acc
-      else
-        (match subst_lookup id subst with
-        | None -> id :: acc
-        | Some t2 -> free_vars_skip subst [] t2 acc)
-  | BTList inner -> free_vars_skip subst qvars inner acc
-  | BTVector inner -> free_vars_skip subst qvars inner acc
-  | BTDict k v -> free_vars_skip subst qvars v (free_vars_skip subst qvars k acc)
-  | BTSet inner -> free_vars_skip subst qvars inner acc
-  | BTTuple elems -> core.list_foldl (func a e -> free_vars_skip subst qvars e a) acc elems
-  | BTFun a b -> free_vars_skip subst qvars b (free_vars_skip subst qvars a acc)
-  | BTPtr inner -> free_vars_skip subst qvars inner acc
-  | BTFallible inner -> free_vars_skip subst qvars inner acc
-  | _ -> acc
+let free_vars_skip = func(subst, qvars, t, acc):
+                         match (t) with:
+                         | BTVar(id) ->
+                             if (core.list_any(func(q): return q == id, qvars)):
+                                 return acc;
+                             else:
+                                 match (subst_lookup(id, subst)) with:
+                                 | None -> return id :: acc;
+                                 | Some(t2) -> return free_vars_skip(subst, [], t2, acc);
+                         | BTList(inner) -> return free_vars_skip(subst, qvars, inner, acc);
+                         | BTVector(inner) -> return free_vars_skip(subst, qvars, inner, acc);
+                         | BTDict(k, v) -> return free_vars_skip(subst, qvars, v, free_vars_skip(subst, qvars, k, acc));
+                         | BTSet(inner) -> return free_vars_skip(subst, qvars, inner, acc);
+                         | BTTuple(elems) -> return core.list_foldl(func(a, e): return free_vars_skip(subst, qvars, e, a), acc, elems);
+                         | BTFun(a, b) -> return free_vars_skip(subst, qvars, b, free_vars_skip(subst, qvars, a, acc));
+                         | BTPtr(inner) -> return free_vars_skip(subst, qvars, inner, acc);
+                         | BTFallible(inner) -> return free_vars_skip(subst, qvars, inner, acc);
+                         | _ -> return acc;
 
-let rec free_vars subst t = free_vars_skip subst [] t []
+let free_vars = func(subst, t):
+                    return free_vars_skip(subst, [], t, []);
 
-let env_lookup name env =
-  core.list_find (func kv -> match kv with | (k, _) -> k == name) env
+let env_lookup = func(name, env):
+                     return core.list_find(func(kv): match (kv) with: | (k, _) -> return k == name, env);
 
-let env_free_vars subst env =
-  core.list_foldl (func acc kv ->
-    match kv with
-    | (_, BSch qvars t) -> free_vars_skip subst qvars t acc
-    | (_, BMutable t) -> free_vars_skip subst [] t acc
-  ) [] env
+let env_free_vars = func(subst, env):
+                        return core.list_foldl(func(acc, kv):
+                                                   match (kv) with:
+                                                   | (_, BSch(qvars, t)) -> return free_vars_skip(subst, qvars, t, acc);
+                                                   | (_, BMutable(t)) -> return free_vars_skip(subst, [], t, acc), [], env);
 
-let generalize env subst t =
-  let rt = apply_ty subst t in
-  let fv = free_vars [] rt in
-  if is_empty fv then BSch [] rt
-  else
-    let efv = env_free_vars subst env in
-    let q = core.list_filter (func id -> not (core.list_any (func e -> e == id) efv)) fv in
-    BSch q rt
+let generalize = func(env, subst, t):
+                     val rt = apply_ty(subst, t);
+                     val fv = free_vars([], rt);
+                     if (is_empty(fv)):
+                         return BSch([], rt);
+                     else:
+                         val efv = env_free_vars(subst, env);
+                         val q = core.list_filter(func(id): return not(core.list_any(func(e): return e == id, efv)), fv);
+                         return BSch(q, rt);
 
-let instantiate sch next_id =
-  match sch with
-  | BMutable t -> (t, next_id)
-  | BSch qvars t ->
-      let rec mk_map i nid acc =
-        if i >= list_len qvars then (acc, nid)
-        else mk_map (i + 1) (nid + 1) ((list_nth qvars i, BTVar nid) :: acc)
-      in
-      let (s, nid2) = mk_map 0 next_id [] in
-      (apply_ty s t, nid2)
+let instantiate = func(sch, next_id):
+                      match (sch) with:
+                      | BMutable(t) -> return (t, next_id);
+                      | BSch(qvars, t) ->
+                          let mk_map = func(i, nid, acc):
+                                           if (i >= list_len(qvars)):
+                                               return (acc, nid);
+                                           else:
+                                               return mk_map(i + 1, nid + 1, (list_nth(qvars, i), BTVar(nid)) :: acc);
+                          val (s, nid2) = mk_map(0, next_id, []);
+                          return (apply_ty(s, t), nid2);
 
-let rec infer_pat pat env ctors subst nid =
-  match pat with
-  | PWild -> (BTVar nid, [], subst, nid + 1)
-  | PVar nm ->
-      let tv = BTVar nid in
-      (tv, [(nm, tv)], subst, nid + 1)
-  | PInt _ -> (BTInt, [], subst, nid)
-  | PFloat _ -> (BTFloat, [], subst, nid)
-  | PBool _ -> (BTBool, [], subst, nid)
-  | PString _ -> (BTString, [], subst, nid)
-  | PUnit -> (BTUnit, [], subst, nid)
-  | PTuple elems ->
-      let rec go i ts bs s n =
-        if i >= list_len elems then (BTTuple (list_rev ts), bs, s, n)
-        else
-          let (t1, b1, s1, n1) = infer_pat (list_nth elems i) env ctors s n in
-          go (i + 1) (t1 :: ts) (list_append bs b1) s1 n1
-      in
-      go 0 [] [] subst nid
-  | PList elems ->
-      let el_ty = BTVar nid in
-      let rec go i bs s n =
-        if i >= list_len elems then (BTList el_ty, bs, s, n)
-        else
-          let (t1, b1, s1, n1) = infer_pat (list_nth elems i) env ctors s n in
-          let s2 = unify_ty el_ty t1 s1 in
-          go (i + 1) (list_append bs b1) s2 n1
-      in
-      go 0 [] subst (nid + 1)
-  | PCons hd tl ->
-      let (th, bh, s1, n1) = infer_pat hd env ctors subst nid in
-      let (tt, bt, s2, n2) = infer_pat tl env ctors s1 n1 in
-      let s3 = unify_ty (BTList th) tt s2 in
-      (apply_ty s3 tt, list_append bh bt, s3, n2)
-  | PCtor cname args ->
-      match env_lookup cname ctors with
-      | None -> panic ("stage2 type error: unknown constructor '" ++ cname ++ "'")
-      | Some (_, sch) ->
-          let (cty, n1) = instantiate sch nid in
-          let rec apply_args i cur_ty bs s n =
-            if i >= list_len args then (apply_ty s cur_ty, bs, s, n)
-            else
-              let (pa_ty, pa_bs, s1, n2) = infer_pat (list_nth args i) env ctors s n in
-              let res_ty = BTVar n2 in
-              let s2 = unify_ty cur_ty (BTFun pa_ty res_ty) s1 in
-              apply_args (i + 1) (apply_ty s2 res_ty) (list_append bs pa_bs) s2 (n2 + 1)
-          in
-          apply_args 0 cty [] subst n1
+let infer_pat = func(pat, env, ctors, subst, nid):
+                    match (pat) with:
+                    | PWild -> return (BTVar(nid), [], subst, nid + 1);
+                    | PVar(nm) ->
+                        val tv = BTVar(nid);
+                        return (tv, [(nm, tv)], subst, nid + 1);
+                    | PInt(_) -> return (BTInt, [], subst, nid);
+                    | PFloat(_) -> return (BTFloat, [], subst, nid);
+                    | PBool(_) -> return (BTBool, [], subst, nid);
+                    | PString(_) -> return (BTString, [], subst, nid);
+                    | PUnit -> return (BTUnit, [], subst, nid);
+                    | PTuple(elems) ->
+                        let go = func(i, ts, bs, s, n):
+                                     if (i >= list_len(elems)):
+                                         return (BTTuple(list_rev(ts)), bs, s, n);
+                                     else:
+                                         val (t1, b1, s1, n1) = infer_pat(list_nth(elems, i), env, ctors, s, n);
+                                         return go(i + 1, t1 :: ts, list_append(bs, b1), s1, n1);
+                        return go(0, [], [], subst, nid);
+                    | PList(elems) ->
+                        val el_ty = BTVar(nid);
+                        let go = func(i, bs, s, n):
+                                     if (i >= list_len(elems)):
+                                         return (BTList(el_ty), bs, s, n);
+                                     else:
+                                         val (t1, b1, s1, n1) = infer_pat(list_nth(elems, i), env, ctors, s, n);
+                                         val s2 = unify_ty(el_ty, t1, s1);
+                                         return go(i + 1, list_append(bs, b1), s2, n1);
+                        return go(0, [], subst, nid + 1);
+                    | PCons(hd, tl) ->
+                        val (th, bh, s1, n1) = infer_pat(hd, env, ctors, subst, nid);
+                        val (tt, bt, s2, n2) = infer_pat(tl, env, ctors, s1, n1);
+                        val s3 = unify_ty(BTList(th), tt, s2);
+                        return (apply_ty(s3, tt), list_append(bh, bt), s3, n2);
+                    | PCtor(cname, args) ->
+                        match (env_lookup(cname, ctors)) with:
+                        | None -> return panic("stage2 type error: unknown constructor '" ++ cname ++ "'");
+                        | Some((_, sch)) ->
+                            val (cty, n1) = instantiate(sch, nid);
+                            let apply_args = func(i, cur_ty, bs, s, n):
+                                                 if (i >= list_len(args)):
+                                                     return (apply_ty(s, cur_ty), bs, s, n);
+                                                 else:
+                                                     val (pa_ty, pa_bs, s1, n2) = infer_pat(list_nth(args, i), env, ctors, s, n);
+                                                     val res_ty = BTVar(n2);
+                                                     val s2 = unify_ty(cur_ty, BTFun(pa_ty, res_ty), s1);
+                                                     return apply_args(i + 1, apply_ty(s2, res_ty), list_append(bs, pa_bs), s2, n2 + 1);
+                            return apply_args(0, cty, [], subst, n1);
 
-let rec resolve_te te structs =
-  match te with
-  | TEFallible inner -> BTFallible (resolve_te inner structs)
-  | TEPtr inner -> BTPtr (resolve_te inner structs)
-  | TEFun a b -> BTFun (resolve_te a structs) (resolve_te b structs)
-  | TETuple elems -> BTTuple (core.list_map (func e -> resolve_te e structs) elems)
-  | TECon nm args ->
-      if nm == "Int" || nm == "int" || nm == "CInt" then BTInt
-      else if is_fixed_int_name nm then BTFixed nm
-      else if nm == "Float" || nm == "float" then BTFloat
-      else if is_fixed_float_name nm then BTFixedFloat nm
-      else if nm == "Bool" || nm == "bool" then BTBool
-      else if nm == "String" || nm == "str" || nm == "string" then BTString
-      else if nm == "Unit" || nm == "unit" || nm == "void" then BTUnit
-      else if nm == "List" && list_len args == 1 then BTList (resolve_te (list_nth args 0) structs)
-      else if nm == "Vector" && list_len args == 1 then BTVector (resolve_te (list_nth args 0) structs)
-      else if nm == "Dict" && list_len args == 2 then BTDict (resolve_te (list_nth args 0) structs) (resolve_te (list_nth args 1) structs)
-      else if nm == "Set" && list_len args == 1 then BTSet (resolve_te (list_nth args 0) structs)
-      else if nm == "Ptr" && list_len args == 1 then BTPtr (resolve_te (list_nth args 0) structs)
-      else BTAdt nm
+let resolve_te = func(te, structs):
+                     match (te) with:
+                     | TEFallible(inner) -> return BTFallible(resolve_te(inner, structs));
+                     | TEPtr(inner) -> return BTPtr(resolve_te(inner, structs));
+                     | TEArray(inner, _) -> return BTList(resolve_te(inner, structs));
+                     | TEFun(a, b) -> return BTFun(resolve_te(a, structs), resolve_te(b, structs));
+                     | TETuple(elems) -> return BTTuple(core.list_map(func(e): return resolve_te(e, structs), elems));
+                     | TECon(nm, args) ->
+                         if (nm == "Int" || nm == "int" || nm == "CInt"): return BTInt;
+                         else if (is_fixed_int_name(nm)): return BTFixed(nm);
+                         else if (nm == "Float" || nm == "float"): return BTFloat;
+                         else if (is_fixed_float_name(nm)): return BTFixedFloat(nm);
+                         else if (nm == "Bool" || nm == "bool"): return BTBool;
+                         else if (nm == "String" || nm == "str" || nm == "string"): return BTString;
+                         else if (nm == "Unit" || nm == "unit" || nm == "void"): return BTUnit;
+                         else if (nm == "List" && list_len(args) == 1): return BTList(resolve_te(list_nth(args, 0), structs));
+                         else if (nm == "Vector" && list_len(args) == 1): return BTVector(resolve_te(list_nth(args, 0), structs));
+                         else if (nm == "Dict" && list_len(args) == 2): return BTDict(resolve_te(list_nth(args, 0), structs), resolve_te(list_nth(args, 1), structs));
+                         else if (nm == "Set" && list_len(args) == 1): return BTSet(resolve_te(list_nth(args, 0), structs));
+                         else if (nm == "Ptr" && list_len(args) == 1): return BTPtr(resolve_te(list_nth(args, 0), structs));
+                         else if (is_empty(args) && str_len(nm) == 1):
+                             val known =
+                                 match (env_lookup(nm, structs)) with:
+                                 | Some(_) -> true
+                                 | None ->
+                                     match (env_lookup("$union:" ++ nm, structs)) with:
+                                     | Some(_) -> true
+                                     | None ->
+                                         match (env_lookup("$adt:" ++ nm, structs)) with:
+                                         | Some(_) -> true
+                                         | None -> false;
+                             if (known):
+                                 return BTAdt(nm);
+                             else:
+                                 return BTVar(-1000 - str_byte_at(nm, 0));
+                         else:
+                             return BTAdt(nm);
 
-let ensure_int_ty t subst nid =
-  let r = apply_ty subst t in
-  match r with
-  | BTInt -> (BTInt, subst, nid)
-  | BTFixed _ -> (r, subst, nid)
-  | BTIntLit _ -> (r, subst, nid)
-  | BTVar id ->
-      let lit = BTIntLit nid in
-      (lit, (id, lit) :: subst, nid + 1)
-  | _ -> panic ("stage2 type error: expected integer type, got " ++ ty_to_str r)
+let ensure_int_ty = func(t, subst, nid):
+                        val r = apply_ty(subst, t);
+                        match (r) with:
+                        | BTInt -> return (BTInt, subst, nid);
+                        | BTFixed(_) -> return (r, subst, nid);
+                        | BTIntLit(_) -> return (r, subst, nid);
+                        | BTVar(id) ->
+                            val lit = BTIntLit(nid);
+                            return (lit, (id, lit) :: subst, nid + 1);
+                        | _ -> return panic("stage2 type error: expected integer type, got " ++ ty_to_str(r));
 
-let ensure_float_ty t subst =
-  let r = apply_ty subst t in
-  match r with
-  | BTFloat -> (BTFloat, subst)
-  | BTFixedFloat _ -> (r, subst)
-  | BTVar id -> (BTFloat, (id, BTFloat) :: subst)
-  | _ -> panic ("stage2 type error: expected float type, got " ++ ty_to_str r)
+let ensure_float_ty = func(t, subst):
+                          val r = apply_ty(subst, t);
+                          match (r) with:
+                          | BTFloat -> return (BTFloat, subst);
+                          | BTFixedFloat(_) -> return (r, subst);
+                          | BTVar(id) -> return (BTFloat, (id, BTFloat) :: subst);
+                          | _ -> return panic("stage2 type error: expected float type, got " ++ ty_to_str(r));
 
-let union_has_ctor uname cname structs =
-  match env_lookup ("$union:" ++ uname) structs with
-  | None -> false
-  | Some (_, members) ->
-      core.list_any (func kv -> match kv with | (k, _) -> k == ("$ctor:" ++ cname)) members
+let union_has_ctor = func(uname, cname, structs):
+                         match (env_lookup("$union:" ++ uname, structs)) with:
+                         | None -> return false;
+                         | Some((_, members)) ->
+                             return core.list_any(func(kv): match (kv) with: | (k, _) -> return k == ("$ctor:" ++ cname), members);
 
-let rec can_match_ty expected actual subst =
-  let re = apply_ty subst expected in
-  let ra = apply_ty subst actual in
-  match (re, ra) with
-  | (BTInt, BTInt) -> Some subst
-  | (BTFixed n1, BTFixed n2) -> if n1 == n2 then Some subst else None
-  | (BTIntLit id1, BTIntLit id2) -> if id1 == id2 then Some subst else Some ((id1, ra) :: subst)
-  | (BTVar id1, BTVar id2) -> if id1 == id2 then Some subst else Some ((id1, ra) :: subst)
-  | (BTVar id, _) -> if occurs_in id subst ra then None else Some ((id, ra) :: subst)
-  | (_, BTVar id) -> if occurs_in id subst re then None else Some ((id, re) :: subst)
-  | (BTIntLit id, other) -> if is_int_family other then Some ((id, other) :: subst) else None
-  | (other, BTIntLit id) -> if is_int_family other then Some ((id, other) :: subst) else None
-  | (BTFixedFloat n1, BTFixedFloat n2) -> if n1 == n2 then Some subst else None
-  | (BTBool, BTBool) -> Some subst
-  | (BTString, BTString) -> Some subst
-  | (BTUnit, BTUnit) -> Some subst
-  | (BTFloat, BTFloat) -> Some subst
-  | (BTAdt n1, BTAdt n2) -> if n1 == n2 then Some subst else None
-  | (BTList l1, BTList l2) -> can_match_ty l1 l2 subst
-  | (BTVector v1, BTVector v2) -> can_match_ty v1 v2 subst
-  | (BTDict k1 v1, BTDict k2 v2) ->
-      (match can_match_ty k1 k2 subst with
-      | None -> None
-      | Some s1 -> can_match_ty v1 v2 s1)
-  | (BTSet s1, BTSet s2) -> can_match_ty s1 s2 subst
-  | (BTPtr p1, BTPtr p2) -> can_match_ty p1 p2 subst
-  | (BTFallible f1, BTFallible f2) -> can_match_ty f1 f2 subst
-  | (BTFun a1 b1, BTFun a2 b2) ->
-      (match can_match_ty a1 a2 subst with
-      | None -> None
-      | Some s1 -> can_match_ty b1 b2 s1)
-  | _ -> None
+let can_match_ty = func(expected, actual, subst):
+                       val re = apply_ty(subst, expected);
+                       val ra = apply_ty(subst, actual);
+                       match ((re, ra)) with:
+                       | (BTInt, BTInt) -> return Some(subst);
+                       | (BTFixed(n1), BTFixed(n2)) ->
+                           if (n1 == n2): return Some(subst);
+                           else: return None;
+                       | (BTIntLit(id1), BTIntLit(id2)) ->
+                           if (id1 == id2): return Some(subst);
+                           else: return Some((id1, ra) :: subst);
+                       | (BTVar(id1), BTVar(id2)) ->
+                           if (id1 == id2): return Some(subst);
+                           else: return Some((id1, ra) :: subst);
+                       | (BTVar(id), _) ->
+                           if (occurs_in(id, subst, ra)): return None;
+                           else: return Some((id, ra) :: subst);
+                       | (_, BTVar(id)) ->
+                           if (occurs_in(id, subst, re)): return None;
+                           else: return Some((id, re) :: subst);
+                       | (BTIntLit(id), other) ->
+                           if (is_int_family(other)): return Some((id, other) :: subst);
+                           else: return None;
+                       | (other, BTIntLit(id)) ->
+                           if (is_int_family(other)): return Some((id, other) :: subst);
+                           else: return None;
+                       | (BTFixedFloat(n1), BTFixedFloat(n2)) ->
+                           if (n1 == n2): return Some(subst);
+                           else: return None;
+                       | (BTBool, BTBool) -> return Some(subst);
+                       | (BTString, BTString) -> return Some(subst);
+                       | (BTUnit, BTUnit) -> return Some(subst);
+                       | (BTFloat, BTFloat) -> return Some(subst);
+                       | (BTAdt(n1), BTAdt(n2)) ->
+                           if (n1 == n2): return Some(subst);
+                           else: return None;
+                       | (BTList(l1), BTList(l2)) -> return can_match_ty(l1, l2, subst);
+                       | (BTVector(v1), BTVector(v2)) -> return can_match_ty(v1, v2, subst);
+                       | (BTDict(k1, v1), BTDict(k2, v2)) ->
+                           match (can_match_ty(k1, k2, subst)) with:
+                           | None -> return None;
+                           | Some(s1) -> return can_match_ty(v1, v2, s1);
+                       | (BTSet(s1), BTSet(s2)) -> return can_match_ty(s1, s2, subst);
+                       | (BTPtr(p1), BTPtr(p2)) -> return can_match_ty(p1, p2, subst);
+                       | (BTFallible(f1), BTFallible(f2)) -> return can_match_ty(f1, f2, subst);
+                       | (BTFun(a1, b1), BTFun(a2, b2)) ->
+                           match (can_match_ty(a1, a2, subst)) with:
+                           | None -> return None;
+                           | Some(s1) -> return can_match_ty(b1, b2, s1);
+                       | _ -> return None;
 
-let rec unify_expected expected actual structs subst =
-  let re = apply_ty subst expected in
-  let ra = apply_ty subst actual in
-  match (re, ra) with
-  | (BTAdt uname, _) ->
-      (match env_lookup ("$union:" ++ uname) structs with
-      | None -> unify_ty re ra subst
-      | Some (_, members) ->
-          (match ra with
-          | BTAdt n2 ->
-              if n2 == uname then subst
-              else panic ("stage2 type error: cannot unify " ++ uname ++ " with " ++ n2)
-          | _ ->
-              let rec try_members xs =
-                match xs with
-                | [] -> panic ("stage2 type error: type " ++ ty_to_str ra ++ " is not a member of union " ++ uname)
-                | (k, mty) :: rest ->
-                    if k == "" then
-                      match can_match_ty mty ra subst with
-                      | Some s1 -> s1
-                      | None -> try_members rest
-                    else try_members rest
-              in
-              try_members members))
-  | (BTFallible inner, BTFallible inner2) -> unify_ty inner inner2 subst
-  | (BTFallible inner, BTAdt aname) ->
-      (match env_lookup ("$union:" ++ aname) structs with
-      | Some _ -> subst
-      | None ->
-          if aname == "Option" || aname == "Result" then subst
-          else unify_ty inner ra subst)
-  | (BTFallible inner, _) -> unify_ty inner ra subst
-  | _ -> unify_ty expected actual subst
+let unify_expected = func(expected, actual, structs, subst):
+                         val re = apply_ty(subst, expected);
+                         val ra = apply_ty(subst, actual);
+                         match ((re, ra)) with:
+                         | (BTAdt(uname), _) ->
+                             match (env_lookup("$union:" ++ uname, structs)) with:
+                             | None -> return unify_ty(re, ra, subst);
+                             | Some((_, members)) ->
+                                 match (ra) with:
+                                 | BTAdt(n2) ->
+                                     if (n2 == uname):
+                                         return subst;
+                                     else:
+                                         return panic("stage2 type error: cannot unify " ++ uname ++ " with " ++ n2);
+                                 | _ ->
+                                     let try_members = func(xs):
+                                                           match (xs) with:
+                                                           | [] -> return panic("stage2 type error: type " ++ ty_to_str(ra) ++ " is not a member of union " ++ uname);
+                                                           | (k, mty) :: rest ->
+                                                               if (k == ""):
+                                                                   match (can_match_ty(mty, ra, subst)) with:
+                                                                   | Some(s1) -> return s1;
+                                                                   | None -> return try_members(rest);
+                                                               else:
+                                                                   return try_members(rest);
+                                     return try_members(members);
+                         | (BTFallible(inner), BTFallible(inner2)) -> return unify_ty(inner, inner2, subst);
+                         | (BTFallible(inner), BTAdt(aname)) ->
+                             match (env_lookup("$union:" ++ aname, structs)) with:
+                             | Some(_) -> return subst;
+                             | None ->
+                                 if (aname == "Option" || aname == "Result"):
+                                     return subst;
+                                 else:
+                                     return unify_ty(inner, ra, subst);
+                         | (BTFallible(inner), _) -> return unify_ty(inner, ra, subst);
+                         | _ -> return unify_ty(expected, actual, subst);
 
-let lookup_struct_field sname fname structs =
-  match env_lookup sname structs with
-  | None -> panic ("stage2 type error: unknown struct '" ++ sname ++ "'")
-  | Some (_, fields) ->
-      match core.list_find (func kv -> match kv with | (k, _) -> k == fname) fields with
-      | None -> panic ("stage2 type error: struct '" ++ sname ++ "' has no field '" ++ fname ++ "'")
-      | Some (_, ft) -> ft
+let lookup_struct_field = func(sname, fname, structs):
+                              match (env_lookup(sname, structs)) with:
+                              | None -> return panic("stage2 type error: unknown struct '" ++ sname ++ "'");
+                              | Some((_, fields)) ->
+                                  match (core.list_find(func(kv): match (kv) with: | (k, _) -> return k == fname, fields)) with:
+                                  | None -> return panic("stage2 type error: struct '" ++ sname ++ "' has no field '" ++ fname ++ "'");
+                                  | Some((_, ft)) -> return ft;
 
-let rec infer_expr expr env ctors structs subst nid =
-  match expr with
-  | EInt _ -> (BTIntLit nid, subst, nid + 1)
-  | EFloat _ -> (BTFloat, subst, nid)
-  | EBool _ -> (BTBool, subst, nid)
-  | EString _ -> (BTString, subst, nid)
-  | EUnit -> (BTUnit, subst, nid)
-  | EBreak -> (BTUnit, subst, nid)
-  | EContinue -> (BTUnit, subst, nid)
-  | EImport _ -> (BTVar nid, subst, nid + 1)
-  | EVar nm ->
-      (match env_lookup nm env with
-      | None -> panic ("stage2 type error: unbound variable '" ++ nm ++ "'")
-      | Some (_, sch) ->
-          let (t, n1) = instantiate sch nid in
-          (t, subst, n1))
-  | ECtor cname ->
-      (match env_lookup cname ctors with
-      | None -> panic ("stage2 type error: unknown constructor '" ++ cname ++ "'")
-      | Some (_, sch) ->
-          let (t, n1) = instantiate sch nid in
-          (t, subst, n1))
-  | ETuple elems ->
-      let rec go i ts s n =
-        if i >= list_len elems then (BTTuple (list_rev ts), s, n)
-        else
-          let (t1, s1, n1) = infer_expr (list_nth elems i) env ctors structs s n in
-          go (i + 1) (t1 :: ts) s1 n1
-      in
-      go 0 [] subst nid
-  | EList elems ->
-      let el_ty = BTVar nid in
-      let rec go i s n =
-        if i >= list_len elems then (BTList (apply_ty s el_ty), s, n)
-        else
-          let (t1, s1, n1) = infer_expr (list_nth elems i) env ctors structs s n in
-          let s2 = unify_ty el_ty t1 s1 in
-          go (i + 1) s2 n1
-      in
-      go 0 subst (nid + 1)
-  | EUnary op e ->
-      (match op with
-      | UNegInt ->
-          let (t1, s1, n1) = infer_expr e env ctors structs subst nid in
-          ensure_int_ty t1 s1 n1
-      | UBitNot ->
-          let (t1, s1, n1) = infer_expr e env ctors structs subst nid in
-          ensure_int_ty t1 s1 n1
-      | UNegFloat ->
-          let (t1, s1, n1) = infer_expr e env ctors structs subst nid in
-          let (rf, s2) = ensure_float_ty t1 s1 in
-          (rf, s2, n1)
-      | ULogicalNot ->
-          let (t1, s1, n1) = infer_expr e env ctors structs subst nid in
-          (BTBool, unify_ty t1 BTBool s1, n1)
-      | UDeref ->
-          let (t1, s1, n1) = infer_expr e env ctors structs subst nid in
-          let inner = BTVar n1 in
-          let s2 = unify_ty t1 (BTPtr inner) s1 in
-          (apply_ty s2 inner, s2, n1 + 1)
-      | UAddrOf ->
-          let (t1, s1, n1) = infer_expr e env ctors structs subst nid in
-          (BTPtr (apply_ty s1 t1), s1, n1))
-  | EBin op l r ->
-      let (tl, s1, n1) = infer_expr l env ctors structs subst nid in
-      let (tr, s2, n2) = infer_expr r env ctors structs s1 n1 in
-      (match op with
-      | BAddInt -> let (t, s3, n3) = ensure_int_ty tl s2 n2 in (apply_ty (unify_ty t tr s3) t, unify_ty t tr s3, n3)
-      | BSubInt -> let (t, s3, n3) = ensure_int_ty tl s2 n2 in (apply_ty (unify_ty t tr s3) t, unify_ty t tr s3, n3)
-      | BMulInt -> let (t, s3, n3) = ensure_int_ty tl s2 n2 in (apply_ty (unify_ty t tr s3) t, unify_ty t tr s3, n3)
-      | BDivInt -> let (t, s3, n3) = ensure_int_ty tl s2 n2 in (apply_ty (unify_ty t tr s3) t, unify_ty t tr s3, n3)
-      | BModInt -> let (t, s3, n3) = ensure_int_ty tl s2 n2 in (apply_ty (unify_ty t tr s3) t, unify_ty t tr s3, n3)
-      | BBitAnd -> let (t, s3, n3) = ensure_int_ty tl s2 n2 in (apply_ty (unify_ty t tr s3) t, unify_ty t tr s3, n3)
-      | BBitOr -> let (t, s3, n3) = ensure_int_ty tl s2 n2 in (apply_ty (unify_ty t tr s3) t, unify_ty t tr s3, n3)
-      | BBitXor -> let (t, s3, n3) = ensure_int_ty tl s2 n2 in (apply_ty (unify_ty t tr s3) t, unify_ty t tr s3, n3)
-      | BShl -> let (t, s3, n3) = ensure_int_ty tl s2 n2 in (apply_ty (unify_ty t tr s3) t, unify_ty t tr s3, n3)
-      | BShr -> let (t, s3, n3) = ensure_int_ty tl s2 n2 in (apply_ty (unify_ty t tr s3) t, unify_ty t tr s3, n3)
-      | BAddFloat -> let (tf, s3) = ensure_float_ty tl s2 in let s4 = unify_ty tf tr s3 in (apply_ty s4 tf, s4, n2)
-      | BSubFloat -> let (tf, s3) = ensure_float_ty tl s2 in let s4 = unify_ty tf tr s3 in (apply_ty s4 tf, s4, n2)
-      | BMulFloat -> let (tf, s3) = ensure_float_ty tl s2 in let s4 = unify_ty tf tr s3 in (apply_ty s4 tf, s4, n2)
-      | BDivFloat -> let (tf, s3) = ensure_float_ty tl s2 in let s4 = unify_ty tf tr s3 in (apply_ty s4 tf, s4, n2)
-      | BConcat ->
-          let s3 = unify_ty tl BTString (unify_ty tr BTString s2) in
-          (BTString, s3, n2)
-      | BCons ->
-          let s3 = unify_ty (BTList tl) tr s2 in
-          (apply_ty s3 tr, s3, n2)
-      | BEq -> (BTBool, unify_ty tl tr s2, n2)
-      | BNeq -> (BTBool, unify_ty tl tr s2, n2)
-      | BLt -> (BTBool, unify_ty tl tr s2, n2)
-      | BLe -> (BTBool, unify_ty tl tr s2, n2)
-      | BGt -> (BTBool, unify_ty tl tr s2, n2)
-      | BGe -> (BTBool, unify_ty tl tr s2, n2)
-      | BAnd ->
-          let s3 = unify_ty tl BTBool (unify_ty tr BTBool s2) in
-          (BTBool, s3, n2)
-      | BOr ->
-          let s3 = unify_ty tl BTBool (unify_ty tr BTBool s2) in
-          (BTBool, s3, n2)
-      | BPipe ->
-          let rv = BTVar n2 in
-          let s3 = unify_ty tr (BTFun tl rv) s2 in
-          (apply_ty s3 rv, s3, n2 + 1)
-      | BSeq -> (tr, s2, n2))
-  | EIf c t e ->
-      let (tc, s1, n1) = infer_expr c env ctors structs subst nid in
-      let s2 = unify_ty tc BTBool s1 in
-      let (tt, s3, n2) = infer_expr t env ctors structs s2 n1 in
-      let (te, s4, n3) = infer_expr e env ctors structs s3 n2 in
-      let s5 = unify_ty tt te s4 in
-      (apply_ty s5 tt, s5, n3)
-  | EWhile c b ->
-      let (tc, s1, n1) = infer_expr c env ctors structs subst nid in
-      let s2 = unify_ty tc BTBool s1 in
-      let (_, s3, n2) = infer_expr b env ctors structs s2 n1 in
-      (BTUnit, s3, n2)
-  | EForEach pat col_e body ->
-      let (tcol, s1, n1) = infer_expr col_e env ctors structs subst nid in
-      let (tp, bs, s2, n2) = infer_pat pat env ctors s1 n1 in
-      let s3 =
-        match apply_ty s2 tcol with
-        | BTVector el -> unify_ty tp el s2
-        | BTSet el -> unify_ty tp el s2
-        | BTDict k v -> unify_ty tp (BTTuple [k, v]) s2
-        | BTString -> unify_ty tp BTString s2
-        | _ -> unify_ty tcol (BTList tp) s2
-      in
-      let env2 = list_append (core.list_map (func kv -> match kv with | (k, v) -> (k, BSch [] v)) bs) env in
-      let (_, s4, n3) = infer_expr body env2 ctors structs s3 n2 in
-      (BTUnit, s4, n3)
-  | EFn pat ann_opt body ->
-      let (pt, bs, s1, n1) = infer_pat pat env ctors subst nid in
-      let s1b =
-        match ann_opt with
-        | None -> s1
-        | Some te -> unify_ty pt (resolve_te te structs) s1
-      in
-      let env2 = list_append (core.list_map (func kv -> match kv with | (k, v) -> (k, BSch [] (apply_ty s1b v))) bs) env in
-      let (seeded_ret, n1b) =
-        match body with
-        | EAnnot _ rt_te -> (resolve_te rt_te structs, n1)
-        | _ -> (BTVar n1, n1 + 1)
-      in
-      let body_env = ("$return", BSch [] seeded_ret) :: env2 in
-      let (bt, s2, n2) = infer_expr body body_env ctors structs s1b n1b in
-      let final =
-        match body with
-        | EAnnot _ _ -> unify_expected seeded_ret bt structs s2
-        | _ -> unify_ty bt seeded_ret s2
-      in
-      (BTFun (apply_ty final pt) (apply_ty final seeded_ret), final, n2)
-  | EReturn value ->
-      (match env_lookup "$return" env with
-      | None -> panic "return outside function"
-      | Some (_, BSch _ expected) ->
-          let exp_r = apply_ty subst expected in
-          let is_union_ctor =
-            match value with
-            | ECtor cname ->
-                (match exp_r with
-                | BTAdt uname -> union_has_ctor uname cname structs
-                | BTFallible _ -> cname == "None" || cname == "Err"
-                | _ -> false)
-            | _ -> false
-          in
-          if is_union_ctor then (BTVar nid, subst, nid + 1)
-          else
-            let (actual, s1, n1) = infer_expr value env ctors structs subst nid in
-            (BTVar n1, unify_expected expected actual structs s1, n1 + 1))
-  | EToI32 value ->
-      let (actual, s1, n1) = infer_expr value env ctors structs subst nid in
-      let ra = apply_ty s1 actual in
-      (match ra with
-      | BTFun _ _ -> (BTFixed "i32", unify_ty ra (BTFun BTUnit BTString) s1, n1)
-      | _ -> (BTFixed "i32", unify_ty actual BTString s1, n1))
-  | EApp f a ->
-      let (tf, s1, n1) = infer_expr f env ctors structs subst nid in
-      let (ta, s2, n2) = infer_expr a env ctors structs s1 n1 in
-      let rv = BTVar n2 in
-      let s3 = unify_ty tf (BTFun ta rv) s2 in
-      (apply_ty s3 rv, s3, n2 + 1)
-  | ELet is_rec pat val_e body ->
-      if is_rec then
-        let nm = match pat with | PVar s -> s | _ -> panic "let rec requires var" in
-        let rec_tv = BTVar nid in
-        let env_r = (nm, BSch [] rec_tv) :: env in
-        let (tv, s1, n1) = infer_expr val_e env_r ctors structs subst (nid + 1) in
-        let s2 = unify_ty rec_tv tv s1 in
-        let sch = generalize env s2 (apply_ty s2 rec_tv) in
-        infer_expr body ((nm, sch) :: env) ctors structs s2 n1
-      else
-        let (tv, s1, n1) = infer_expr val_e env ctors structs subst nid in
-        let (tp, bs, s2, n2) = infer_pat pat env ctors s1 n1 in
-        let s3 = unify_ty tp tv s2 in
-        let bs_sch = core.list_map (func kv -> match kv with | (k, v) -> (k, generalize env s3 v)) bs in
-        infer_expr body (list_append bs_sch env) ctors structs s3 n2
-  | EVarBind pat val_e body ->
-      let (tv, s1, n1) = infer_expr val_e env ctors structs subst nid in
-      let (tp, bs, s2, n2) = infer_pat pat env ctors s1 n1 in
-      let s3 = unify_ty tp tv s2 in
-      let bs_sch = core.list_map (func kv -> match kv with | (k, v) -> (k, BMutable (apply_ty s3 v))) bs in
-      infer_expr body (list_append bs_sch env) ctors structs s3 n2
-  | EAssign nm rhs ->
-      (match env_lookup nm env with
-      | None -> panic ("stage2 type error: unbound variable '" ++ nm ++ "'")
-      | Some (_, BSch _ _) -> panic ("cannot assign to immutable binding " ++ nm)
-      | Some (_, BMutable tv) ->
-          let (tr, s1, n2) = infer_expr rhs env ctors structs subst nid in
-          (BTUnit, unify_ty tv tr s1, n2))
-  | EMatch scrut arms ->
-      let (ts, s1, n1) = infer_expr scrut env ctors structs subst nid in
-      let res_tv = BTVar n1 in
-      let rec go i s n =
-        if i >= list_len arms then (apply_ty s res_tv, s, n)
-        else
-          let (p, b) = list_nth arms i in
-          let (tp, bs, s2, n2) = infer_pat p env ctors s n in
-          let s3 = unify_ty ts tp s2 in
-          let env_arm = list_append (core.list_map (func kv -> match kv with | (k, v) -> (k, BSch [] v)) bs) env in
-          let (tb, s4, n3) = infer_expr b env_arm ctors structs s3 n2 in
-          let s5 = unify_ty res_tv tb s4 in
-          go (i + 1) s5 n3
-      in
-      go 0 s1 (n1 + 1)
-  | EAnnot e te ->
-      let target = resolve_te te structs in
-      let is_union_ctor =
-        match e with
-        | ECtor cname ->
-            (match target with
-            | BTAdt uname -> union_has_ctor uname cname structs
-            | BTFallible _ -> cname == "None" || cname == "Err"
-            | _ -> false)
-        | _ -> false
-      in
-      if is_union_ctor then (target, subst, nid)
-      else
-        let (t1, s1, n1) = infer_expr e env ctors structs subst nid in
-        let s2 = unify_expected target t1 structs s1 in
-        (apply_ty s2 target, s2, n1)
-  | EStructLit sname fields ->
-      let rec go i s n =
-        if i >= list_len fields then (BTAdt sname, s, n)
-        else
-          let (fnm, fv) = list_nth fields i in
-          let fty = lookup_struct_field sname fnm structs in
-          let (vt, s1, n1) = infer_expr fv env ctors structs s n in
-          go (i + 1) (unify_ty vt fty s1) n1
-      in
-      go 0 subst nid
-  | EFieldGet obj fld ->
-      let (ot, s1, n1) = infer_expr obj env ctors structs subst nid in
-      let rot = apply_ty s1 ot in
-      (match rot with
-      | BTAdt sname -> (lookup_struct_field sname fld structs, s1, n1)
-      | BTVar _ -> (BTVar n1, s1, n1 + 1)
-      | _ -> panic ("stage2 type error: cannot access field '" ++ fld ++ "' with '.' on " ++ ty_to_str rot))
-  | EFieldSet obj fld val_e ->
-      let (ot, s1, n1) = infer_expr obj env ctors structs subst nid in
-      let rot = apply_ty s1 ot in
-      let fty =
-        match rot with
-        | BTAdt sname -> lookup_struct_field sname fld structs
-        | _ -> panic ("stage2 type error: cannot assign field '" ++ fld ++ "' with '.' on " ++ ty_to_str rot)
-      in
-      let (vt, s2, n2) = infer_expr val_e env ctors structs s1 n1 in
-      (BTUnit, unify_ty vt fty s2, n2)
-  | ENew val_e ->
-      let (vt, s1, n1) = infer_expr val_e env ctors structs subst nid in
-      (BTPtr (apply_ty s1 vt), s1, n1)
-  | EClose ptr_e ->
-      let (pt, s1, n1) = infer_expr ptr_e env ctors structs subst nid in
-      let inner = BTVar n1 in
-      (BTUnit, unify_ty pt (BTPtr inner) s1, n1 + 1)
-  | EScopeDefer act body ->
-      let (_, s1, n1) = infer_expr act env ctors structs subst nid in
-      infer_expr body env ctors structs s1 n1
-  | EDerefSet ptr_e val_e ->
-      let (pt, s1, n1) = infer_expr ptr_e env ctors structs subst nid in
-      let (vt, s2, n2) = infer_expr val_e env ctors structs s1 n1 in
-      (BTUnit, unify_ty pt (BTPtr vt) s2, n2)
-  | EPtrFieldGet ptr_e fld ->
-      let (pt, s1, n1) = infer_expr ptr_e env ctors structs subst nid in
-      let inner = BTVar n1 in
-      let s2 = unify_ty pt (BTPtr inner) s1 in
-      (match apply_ty s2 inner with
-      | BTAdt sname -> (lookup_struct_field sname fld structs, s2, n1 + 1)
-      | other -> panic ("stage2 type error: cannot access '->" ++ fld ++ "' on " ++ ty_to_str other))
-  | EPtrFieldSet ptr_e fld val_e ->
-      let (pt, s1, n1) = infer_expr ptr_e env ctors structs subst nid in
-      let inner = BTVar n1 in
-      let s2 = unify_ty pt (BTPtr inner) s1 in
-      let fty =
-        match apply_ty s2 inner with
-        | BTAdt sname -> lookup_struct_field sname fld structs
-        | other -> panic ("stage2 type error: cannot assign '->" ++ fld ++ "' on " ++ ty_to_str other)
-      in
-      let (vt, s3, n2) = infer_expr val_e env ctors structs s2 (n1 + 1) in
-      (BTUnit, unify_ty vt fty s3, n2)
+let infer_expr = func(expr, env, ctors, structs, subst, nid):
+                     match (expr) with:
+                     | EInt(_) -> return (BTIntLit(nid), subst, nid + 1);
+                     | EFloat(_) -> return (BTFloat, subst, nid);
+                     | EBool(_) -> return (BTBool, subst, nid);
+                     | EString(_) -> return (BTString, subst, nid);
+                     | EUnit -> return (BTUnit, subst, nid);
+                     | EBreak -> return (BTUnit, subst, nid);
+                     | EContinue -> return (BTUnit, subst, nid);
+                     | EImport(_) -> return (BTVar(nid), subst, nid + 1);
+                     | EVar(nm) ->
+                         match (env_lookup(nm, env)) with:
+                         | None -> return panic("stage2 type error: unbound variable '" ++ nm ++ "'");
+                         | Some((_, sch)) ->
+                             val (t, n1) = instantiate(sch, nid);
+                             return (t, subst, n1);
+                     | ECtor(cname) ->
+                         match (env_lookup(cname, ctors)) with:
+                         | None -> return panic("stage2 type error: unknown constructor '" ++ cname ++ "'");
+                         | Some((_, sch)) ->
+                             val (t, n1) = instantiate(sch, nid);
+                             return (t, subst, n1);
+                     | ETuple(elems) ->
+                         let go = func(i, ts, s, n):
+                                      if (i >= list_len(elems)):
+                                          return (BTTuple(list_rev(ts)), s, n);
+                                      else:
+                                          val (t1, s1, n1) = infer_expr(list_nth(elems, i), env, ctors, structs, s, n);
+                                          return go(i + 1, t1 :: ts, s1, n1);
+                         return go(0, [], subst, nid);
+                     | EList(elems) ->
+                         val el_ty = BTVar(nid);
+                         let go = func(i, s, n):
+                                      if (i >= list_len(elems)):
+                                          return (BTList(apply_ty(s, el_ty)), s, n);
+                                      else:
+                                          val (t1, s1, n1) = infer_expr(list_nth(elems, i), env, ctors, structs, s, n);
+                                          val s2 = unify_ty(el_ty, t1, s1);
+                                          return go(i + 1, s2, n1);
+                         return go(0, subst, nid + 1);
+                     | EUnary(op, e) ->
+                         match (op) with:
+                         | UNegInt ->
+                             val (t1, s1, n1) = infer_expr(e, env, ctors, structs, subst, nid);
+                             return ensure_int_ty(t1, s1, n1);
+                         | UBitNot ->
+                             val (t1, s1, n1) = infer_expr(e, env, ctors, structs, subst, nid);
+                             return ensure_int_ty(t1, s1, n1);
+                         | UNegFloat ->
+                             val (t1, s1, n1) = infer_expr(e, env, ctors, structs, subst, nid);
+                             val (rf, s2) = ensure_float_ty(t1, s1);
+                             return (rf, s2, n1);
+                         | ULogicalNot ->
+                             val (t1, s1, n1) = infer_expr(e, env, ctors, structs, subst, nid);
+                             return (BTBool, unify_ty(t1, BTBool, s1), n1);
+                         | UDeref ->
+                             val (t1, s1, n1) = infer_expr(e, env, ctors, structs, subst, nid);
+                             val inner = BTVar(n1);
+                             val s2 = unify_ty(t1, BTPtr(inner), s1);
+                             return (apply_ty(s2, inner), s2, n1 + 1);
+                         | UAddrOf ->
+                             val (t1, s1, n1) = infer_expr(e, env, ctors, structs, subst, nid);
+                             return (BTPtr(apply_ty(s1, t1)), s1, n1);
+                     | EBin(op, l, r) ->
+                         val (tl, s1, n1) = infer_expr(l, env, ctors, structs, subst, nid);
+                         val (tr, s2, n2) = infer_expr(r, env, ctors, structs, s1, n1);
+                         match (op) with:
+                         | BAddInt ->
+                             val (t, s3, n3) = ensure_int_ty(tl, s2, n2);
+                             val s4 = unify_ty(t, tr, s3);
+                             return (apply_ty(s4, t), s4, n3);
+                         | BSubInt ->
+                             val (t, s3, n3) = ensure_int_ty(tl, s2, n2);
+                             val s4 = unify_ty(t, tr, s3);
+                             return (apply_ty(s4, t), s4, n3);
+                         | BMulInt ->
+                             val (t, s3, n3) = ensure_int_ty(tl, s2, n2);
+                             val s4 = unify_ty(t, tr, s3);
+                             return (apply_ty(s4, t), s4, n3);
+                         | BDivInt ->
+                             val (t, s3, n3) = ensure_int_ty(tl, s2, n2);
+                             val s4 = unify_ty(t, tr, s3);
+                             return (apply_ty(s4, t), s4, n3);
+                         | BModInt ->
+                             val (t, s3, n3) = ensure_int_ty(tl, s2, n2);
+                             val s4 = unify_ty(t, tr, s3);
+                             return (apply_ty(s4, t), s4, n3);
+                         | BBitAnd ->
+                             val (t, s3, n3) = ensure_int_ty(tl, s2, n2);
+                             val s4 = unify_ty(t, tr, s3);
+                             return (apply_ty(s4, t), s4, n3);
+                         | BBitOr ->
+                             val (t, s3, n3) = ensure_int_ty(tl, s2, n2);
+                             val s4 = unify_ty(t, tr, s3);
+                             return (apply_ty(s4, t), s4, n3);
+                         | BBitXor ->
+                             val (t, s3, n3) = ensure_int_ty(tl, s2, n2);
+                             val s4 = unify_ty(t, tr, s3);
+                             return (apply_ty(s4, t), s4, n3);
+                         | BShl ->
+                             val (t, s3, n3) = ensure_int_ty(tl, s2, n2);
+                             val s4 = unify_ty(t, tr, s3);
+                             return (apply_ty(s4, t), s4, n3);
+                         | BShr ->
+                             val (t, s3, n3) = ensure_int_ty(tl, s2, n2);
+                             val s4 = unify_ty(t, tr, s3);
+                             return (apply_ty(s4, t), s4, n3);
+                         | BAddFloat ->
+                             val (tf, s3) = ensure_float_ty(tl, s2);
+                             val s4 = unify_ty(tf, tr, s3);
+                             return (apply_ty(s4, tf), s4, n2);
+                         | BSubFloat ->
+                             val (tf, s3) = ensure_float_ty(tl, s2);
+                             val s4 = unify_ty(tf, tr, s3);
+                             return (apply_ty(s4, tf), s4, n2);
+                         | BMulFloat ->
+                             val (tf, s3) = ensure_float_ty(tl, s2);
+                             val s4 = unify_ty(tf, tr, s3);
+                             return (apply_ty(s4, tf), s4, n2);
+                         | BDivFloat ->
+                             val (tf, s3) = ensure_float_ty(tl, s2);
+                             val s4 = unify_ty(tf, tr, s3);
+                             return (apply_ty(s4, tf), s4, n2);
+                         | BConcat ->
+                             val s3 = unify_ty(tl, BTString, unify_ty(tr, BTString, s2));
+                             return (BTString, s3, n2);
+                         | BCons ->
+                             val s3 = unify_ty(BTList(tl), tr, s2);
+                             return (apply_ty(s3, tr), s3, n2);
+                         | BEq -> return (BTBool, unify_ty(tl, tr, s2), n2);
+                         | BNeq -> return (BTBool, unify_ty(tl, tr, s2), n2);
+                         | BLt -> return (BTBool, unify_ty(tl, tr, s2), n2);
+                         | BLe -> return (BTBool, unify_ty(tl, tr, s2), n2);
+                         | BGt -> return (BTBool, unify_ty(tl, tr, s2), n2);
+                         | BGe -> return (BTBool, unify_ty(tl, tr, s2), n2);
+                         | BAnd ->
+                             val s3 = unify_ty(tl, BTBool, unify_ty(tr, BTBool, s2));
+                             return (BTBool, s3, n2);
+                         | BOr ->
+                             val s3 = unify_ty(tl, BTBool, unify_ty(tr, BTBool, s2));
+                             return (BTBool, s3, n2);
+                         | BPipe ->
+                             val rv = BTVar(n2);
+                             val s3 = unify_ty(tr, BTFun(tl, rv), s2);
+                             return (apply_ty(s3, rv), s3, n2 + 1);
+                         | BSeq -> return (tr, s2, n2);
+                     | EIf(c, t, e) ->
+                         val (tc, s1, n1) = infer_expr(c, env, ctors, structs, subst, nid);
+                         val s2 = unify_ty(tc, BTBool, s1);
+                         val (tt, s3, n2) = infer_expr(t, env, ctors, structs, s2, n1);
+                         val (te, s4, n3) = infer_expr(e, env, ctors, structs, s3, n2);
+                         val s5 = unify_ty(tt, te, s4);
+                         return (apply_ty(s5, tt), s5, n3);
+                     | EWhile(c, b) ->
+                         val (tc, s1, n1) = infer_expr(c, env, ctors, structs, subst, nid);
+                         val s2 = unify_ty(tc, BTBool, s1);
+                         val (_, s3, n2) = infer_expr(b, env, ctors, structs, s2, n1);
+                         return (BTUnit, s3, n2);
+                     | EForEach(pat, col_e, body) ->
+                         val (tcol, s1, n1) = infer_expr(col_e, env, ctors, structs, subst, nid);
+                         val (tp, bs, s2, n2) = infer_pat(pat, env, ctors, s1, n1);
+                         val s3 =
+                             match (apply_ty(s2, tcol)) with:
+                             | BTVector(el) -> unify_ty(tp, el, s2)
+                             | BTSet(el) -> unify_ty(tp, el, s2)
+                             | BTDict(k, v) -> unify_ty(tp, BTTuple([k, v]), s2)
+                             | BTString -> unify_ty(tp, BTString, s2)
+                             | _ -> unify_ty(tcol, BTList(tp), s2);
+                         val env2 = list_append(core.list_map(func(kv): match (kv) with: | (k, v) -> return (k, BSch([], v)), bs), env);
+                         val (_, s4, n3) = infer_expr(body, env2, ctors, structs, s3, n2);
+                         return (BTUnit, s4, n3);
+                     | EFn(pat, ann_opt, body) ->
+                         val (pt, bs, s1, n1) = infer_pat(pat, env, ctors, subst, nid);
+                         val s1b =
+                             match (ann_opt) with:
+                             | None -> s1
+                             | Some(te) -> unify_ty(pt, resolve_te(te, structs), s1);
+                         val env2 = list_append(core.list_map(func(kv): match (kv) with: | (k, v) -> return (k, BSch([], apply_ty(s1b, v))), bs), env);
+                         val (seeded_ret, n1b) =
+                             match (body) with:
+                             | EAnnot(_, rt_te) -> (resolve_te(rt_te, structs), n1)
+                             | _ -> (BTVar(n1), n1 + 1);
+                         val body_env = ("$return", BSch([], seeded_ret)) :: env2;
+                         val (bt, s2, n2) = infer_expr(body, body_env, ctors, structs, s1b, n1b);
+                         val final =
+                             match (body) with:
+                             | EAnnot(_, _) -> unify_expected(seeded_ret, bt, structs, s2)
+                             | _ -> unify_ty(bt, seeded_ret, s2);
+                         return (BTFun(apply_ty(final, pt), apply_ty(final, seeded_ret)), final, n2);
+                     | EReturn(value) ->
+                         match (env_lookup("$return", env)) with:
+                         | None -> return panic("return outside function");
+                         | Some((_, BSch(_, expected))) ->
+                             val exp_r = apply_ty(subst, expected);
+                             val is_union_ctor =
+                                 match (value) with:
+                                 | ECtor(cname) ->
+                                     match (exp_r) with:
+                                     | BTAdt(uname) -> union_has_ctor(uname, cname, structs)
+                                     | BTFallible(_) -> cname == "None" || cname == "Err"
+                                     | _ -> false;
+                                 | _ -> false;
+                             if (is_union_ctor):
+                                 return (BTVar(nid), subst, nid + 1);
+                             else:
+                                 val (actual, s1, n1) = infer_expr(value, env, ctors, structs, subst, nid);
+                                 return (BTVar(n1), unify_expected(expected, actual, structs, s1), n1 + 1);
+                     | EToI32(value) ->
+                         val (actual, s1, n1) = infer_expr(value, env, ctors, structs, subst, nid);
+                         val ra = apply_ty(s1, actual);
+                         match (ra) with:
+                         | BTFun(_, _) -> return (BTFixed("i32"), unify_ty(ra, BTFun(BTUnit, BTString), s1), n1);
+                         | _ -> return (BTFixed("i32"), unify_ty(actual, BTString, s1), n1);
+                     | EApp(f, a) ->
+                         val (tf, s1, n1) = infer_expr(f, env, ctors, structs, subst, nid);
+                         val (ta, s2, n2) = infer_expr(a, env, ctors, structs, s1, n1);
+                         val rv = BTVar(n2);
+                         val s3 = unify_ty(tf, BTFun(ta, rv), s2);
+                         return (apply_ty(s3, rv), s3, n2 + 1);
+                     | ELet(is_rec, pat, val_e, body) ->
+                         if (is_rec):
+                             val nm = match (pat) with: | PVar(s) -> s | _ -> panic("let rec requires var");
+                             val rec_tv = BTVar(nid);
+                             val env_r = (nm, BSch([], rec_tv)) :: env;
+                             val (tv, s1, n1) = infer_expr(val_e, env_r, ctors, structs, subst, nid + 1);
+                             val s2 = unify_ty(rec_tv, tv, s1);
+                             val sch = generalize(env, s2, apply_ty(s2, rec_tv));
+                             return infer_expr(body, (nm, sch) :: env, ctors, structs, s2, n1);
+                         else:
+                             val (tv, s1, n1) = infer_expr(val_e, env, ctors, structs, subst, nid);
+                             val (tp, bs, s2, n2) = infer_pat(pat, env, ctors, s1, n1);
+                             val s3 = unify_ty(tp, tv, s2);
+                             val bs_sch = core.list_map(func(kv): match (kv) with: | (k, v) -> return (k, generalize(env, s3, v)), bs);
+                             return infer_expr(body, list_append(bs_sch, env), ctors, structs, s3, n2);
+                     | EVarBind(pat, val_e, body) ->
+                         val (tv, s1, n1) = infer_expr(val_e, env, ctors, structs, subst, nid);
+                         val (tp, bs, s2, n2) = infer_pat(pat, env, ctors, s1, n1);
+                         val s3 = unify_ty(tp, tv, s2);
+                         val bs_sch = core.list_map(func(kv): match (kv) with: | (k, v) -> return (k, BMutable(apply_ty(s3, v))), bs);
+                         return infer_expr(body, list_append(bs_sch, env), ctors, structs, s3, n2);
+                     | EAssign(nm, rhs) ->
+                         match (env_lookup(nm, env)) with:
+                         | None -> return panic("stage2 type error: unbound variable '" ++ nm ++ "'");
+                         | Some((_, BSch(_, _))) -> return panic("cannot assign to immutable binding " ++ nm);
+                         | Some((_, BMutable(tv))) ->
+                             val (tr, s1, n2) = infer_expr(rhs, env, ctors, structs, subst, nid);
+                             return (BTUnit, unify_ty(tv, tr, s1), n2);
+                     | EMatch(scrut, arms) ->
+                         val (ts, s1, n1) = infer_expr(scrut, env, ctors, structs, subst, nid);
+                         val res_tv = BTVar(n1);
+                         let go = func(i, s, n):
+                                      if (i >= list_len(arms)):
+                                          return (apply_ty(s, res_tv), s, n);
+                                      else:
+                                          val (p, b) = list_nth(arms, i);
+                                          val (tp, bs, s2, n2) = infer_pat(p, env, ctors, s, n);
+                                          val s3 = unify_ty(ts, tp, s2);
+                                          val env_arm = list_append(core.list_map(func(kv): match (kv) with: | (k, v) -> return (k, BSch([], v)), bs), env);
+                                          val (tb, s4, n3) = infer_expr(b, env_arm, ctors, structs, s3, n2);
+                                          val s5 = unify_ty(res_tv, tb, s4);
+                                          return go(i + 1, s5, n3);
+                         return go(0, s1, n1 + 1);
+                     | EAnnot(e, te) ->
+                         match (te) with:
+                         | TEArray(_, sz) ->
+                             match (e) with:
+                             | EList(elems) ->
+                                 if (sz >= 0 && list_len(elems) != sz):
+                                     panic("stage2 type error: fixed-size array expected " ++ to_string(sz) ++ " elements, got " ++ to_string(list_len(elems)));
+                             | _ -> ();
+                         | _ -> ();
+                         val target = resolve_te(te, structs);
+                         val is_union_ctor =
+                             match (e) with:
+                             | ECtor(cname) ->
+                                 match (target) with:
+                                 | BTAdt(uname) -> union_has_ctor(uname, cname, structs)
+                                 | BTFallible(_) -> cname == "None" || cname == "Err"
+                                 | _ -> false;
+                             | _ -> false;
+                         if (is_union_ctor):
+                             return (target, subst, nid);
+                         else:
+                             val (t1, s1, n1) = infer_expr(e, env, ctors, structs, subst, nid);
+                             val s2 = unify_expected(target, t1, structs, s1);
+                             return (apply_ty(s2, target), s2, n1);
+                     | EStructLit(sname, fields) ->
+                         let go = func(i, s, n):
+                                      if (i >= list_len(fields)):
+                                          return (BTAdt(sname), s, n);
+                                      else:
+                                          val (fnm, fv) = list_nth(fields, i);
+                                          val fty = lookup_struct_field(sname, fnm, structs);
+                                          val (vt, s1, n1) = infer_expr(fv, env, ctors, structs, s, n);
+                                          return go(i + 1, unify_ty(vt, fty, s1), n1);
+                         return go(0, subst, nid);
+                     | EFieldGet(obj, fld) ->
+                         val (ot, s1, n1) = infer_expr(obj, env, ctors, structs, subst, nid);
+                         val rot = apply_ty(s1, ot);
+                         match (rot) with:
+                         | BTAdt(sname) -> return (lookup_struct_field(sname, fld, structs), s1, n1);
+                         | BTVar(_) -> return (BTVar(n1), s1, n1 + 1);
+                         | _ -> return panic("stage2 type error: cannot access field '" ++ fld ++ "' with '.' on " ++ ty_to_str(rot));
+                     | EFieldSet(obj, fld, val_e) ->
+                         val (ot, s1, n1) = infer_expr(obj, env, ctors, structs, subst, nid);
+                         val rot = apply_ty(s1, ot);
+                         val fty =
+                             match (rot) with:
+                             | BTAdt(sname) -> lookup_struct_field(sname, fld, structs)
+                             | _ -> panic("stage2 type error: cannot assign field '" ++ fld ++ "' with '.' on " ++ ty_to_str(rot));
+                         val (vt, s2, n2) = infer_expr(val_e, env, ctors, structs, s1, n1);
+                         return (BTUnit, unify_ty(vt, fty, s2), n2);
+                     | ENew(val_e) ->
+                         val (vt, s1, n1) = infer_expr(val_e, env, ctors, structs, subst, nid);
+                         return (BTPtr(apply_ty(s1, vt)), s1, n1);
+                     | EClose(ptr_e) ->
+                         val (pt, s1, n1) = infer_expr(ptr_e, env, ctors, structs, subst, nid);
+                         val inner = BTVar(n1);
+                         return (BTUnit, unify_ty(pt, BTPtr(inner), s1), n1 + 1);
+                     | EScopeDefer(act, body) ->
+                         val (_, s1, n1) = infer_expr(act, env, ctors, structs, subst, nid);
+                         return infer_expr(body, env, ctors, structs, s1, n1);
+                     | EDerefSet(ptr_e, val_e) ->
+                         val (pt, s1, n1) = infer_expr(ptr_e, env, ctors, structs, subst, nid);
+                         val (vt, s2, n2) = infer_expr(val_e, env, ctors, structs, s1, n1);
+                         return (BTUnit, unify_ty(pt, BTPtr(vt), s2), n2);
+                     | EPtrFieldGet(ptr_e, fld) ->
+                         val (pt, s1, n1) = infer_expr(ptr_e, env, ctors, structs, subst, nid);
+                         val inner = BTVar(n1);
+                         val s2 = unify_ty(pt, BTPtr(inner), s1);
+                         match (apply_ty(s2, inner)) with:
+                         | BTAdt(sname) -> return (lookup_struct_field(sname, fld, structs), s2, n1 + 1);
+                         | other -> return panic("stage2 type error: cannot access '->" ++ fld ++ "' on " ++ ty_to_str(other));
+                     | EPtrFieldSet(ptr_e, fld, val_e) ->
+                         val (pt, s1, n1) = infer_expr(ptr_e, env, ctors, structs, subst, nid);
+                         val inner = BTVar(n1);
+                         val s2 = unify_ty(pt, BTPtr(inner), s1);
+                         val fty =
+                             match (apply_ty(s2, inner)) with:
+                             | BTAdt(sname) -> lookup_struct_field(sname, fld, structs)
+                             | other -> panic("stage2 type error: cannot assign '->" ++ fld ++ "' on " ++ ty_to_str(other));
+                         val (vt, s3, n2) = infer_expr(val_e, env, ctors, structs, s2, n1 + 1);
+                         return (BTUnit, unify_ty(vt, fty, s3), n2);
 
-let default_type_env =
-  [
-    ("print", BSch [0] (BTFun (BTVar 0) BTUnit)),
-    ("println", BSch [0] (BTFun (BTVar 0) BTUnit)),
-    ("to_string", BSch [0] (BTFun (BTVar 0) BTString)),
-    ("not", BSch [] (BTFun BTBool BTBool)),
-    ("abs", BSch [] (BTFun BTInt BTInt)),
-    ("int_of_float", BSch [] (BTFun BTFloat BTInt)),
-    ("float_of_int", BSch [] (BTFun BTInt BTFloat)),
-    ("int_of_string", BSch [] (BTFun BTString BTInt)),
-    ("float_of_string", BSch [] (BTFun BTString BTFloat)),
-    ("str_len", BSch [] (BTFun BTString BTInt)),
-    ("str_sub", BSch [] (BTFun BTString (BTFun BTInt (BTFun BTInt BTString)))),
-    ("str_byte_at", BSch [] (BTFun BTString (BTFun BTInt BTInt))),
-    ("char_from_code", BSch [] (BTFun BTInt BTString)),
-    ("str_concat_list", BSch [] (BTFun (BTList BTString) BTString)),
-    ("list_len", BSch [0] (BTFun (BTList (BTVar 0)) BTInt)),
-    ("is_empty", BSch [0] (BTFun (BTList (BTVar 0)) BTBool)),
-    ("head", BSch [0] (BTFun (BTList (BTVar 0)) (BTVar 0))),
-    ("tail", BSch [0] (BTFun (BTList (BTVar 0)) (BTList (BTVar 0)))),
-    ("list_nth", BSch [0] (BTFun (BTList (BTVar 0)) (BTFun BTInt (BTVar 0)))),
-    ("list_rev", BSch [0] (BTFun (BTList (BTVar 0)) (BTList (BTVar 0)))),
-    ("list_append", BSch [0] (BTFun (BTList (BTVar 0)) (BTFun (BTList (BTVar 0)) (BTList (BTVar 0))))),
-    ("list_snoc", BSch [0] (BTFun (BTList (BTVar 0)) (BTFun (BTVar 0) (BTList (BTVar 0))))),
-    ("read_file", BSch [] (BTFun BTString BTString)),
-    ("write_file", BSch [] (BTFun BTString (BTFun BTString BTUnit))),
-    ("file_exists", BSch [] (BTFun BTString BTBool)),
-    ("cli_args", BSch [] (BTFun BTUnit (BTList BTString))),
-    ("sys_exec", BSch [] (BTFun BTString BTInt)),
-    ("host_os", BSch [] (BTFun BTUnit BTString)),
-    ("host_arch", BSch [] (BTFun BTUnit BTString)),
-    ("heap_live_count", BSch [] (BTFun BTUnit BTInt)),
-    ("ptr_is_alive", BSch [0] (BTFun (BTPtr (BTVar 0)) BTBool)),
-    ("sqrt", BSch [] (BTFun BTFloat BTFloat)),
-    ("sin", BSch [] (BTFun BTFloat BTFloat)),
-    ("cos", BSch [] (BTFun BTFloat BTFloat)),
-    ("floor", BSch [] (BTFun BTFloat BTFloat)),
-    ("ceil", BSch [] (BTFun BTFloat BTFloat)),
-    ("atan", BSch [] (BTFun BTFloat BTFloat)),
-    ("exp", BSch [] (BTFun BTFloat BTFloat)),
-    ("log", BSch [] (BTFun BTFloat BTFloat)),
-    ("round", BSch [] (BTFun BTFloat BTFloat)),
-    ("pow", BSch [] (BTFun BTFloat (BTFun BTFloat BTFloat))),
-    ("cptr_null", BSch [0] (BTFun BTUnit (BTPtr (BTVar 0)))),
-    ("cptr_is_null", BSch [0] (BTFun (BTPtr (BTVar 0)) BTBool)),
-    ("rc_count", BSch [0] (BTFun (BTVar 0) BTInt)),
-    ("rc_live_objects", BSch [] (BTFun BTUnit BTInt)),
-    ("vec_new", BSch [0] (BTFun BTUnit (BTVector (BTVar 0)))),
-    ("vec_push", BSch [0] (BTFun (BTVector (BTVar 0)) (BTFun (BTVar 0) BTUnit))),
-    ("vec_pop", BSch [0] (BTFun (BTVector (BTVar 0)) (BTVar 0))),
-    ("vec_get", BSch [0] (BTFun (BTVector (BTVar 0)) (BTFun BTInt (BTVar 0)))),
-    ("vec_set", BSch [0] (BTFun (BTVector (BTVar 0)) (BTFun BTInt (BTFun (BTVar 0) BTUnit)))),
-    ("vec_len", BSch [0] (BTFun (BTVector (BTVar 0)) BTInt)),
-    ("vec_to_list", BSch [0] (BTFun (BTVector (BTVar 0)) (BTList (BTVar 0)))),
-    ("vec_from_list", BSch [0] (BTFun (BTList (BTVar 0)) (BTVector (BTVar 0)))),
-    ("dict_new", BSch [0, 1] (BTFun BTUnit (BTDict (BTVar 0) (BTVar 1)))),
-    ("dict_set", BSch [0, 1] (BTFun (BTDict (BTVar 0) (BTVar 1)) (BTFun (BTVar 0) (BTFun (BTVar 1) BTUnit)))),
-    ("dict_get", BSch [0, 1] (BTFun (BTDict (BTVar 0) (BTVar 1)) (BTFun (BTVar 0) (BTVar 1)))),
-    ("dict_get_or", BSch [0, 1] (BTFun (BTDict (BTVar 0) (BTVar 1)) (BTFun (BTVar 0) (BTFun (BTVar 1) (BTVar 1))))),
-    ("dict_has", BSch [0, 1] (BTFun (BTDict (BTVar 0) (BTVar 1)) (BTFun (BTVar 0) BTBool))),
-    ("dict_remove", BSch [0, 1] (BTFun (BTDict (BTVar 0) (BTVar 1)) (BTFun (BTVar 0) BTBool))),
-    ("dict_keys", BSch [0, 1] (BTFun (BTDict (BTVar 0) (BTVar 1)) (BTList (BTVar 0)))),
-    ("dict_values", BSch [0, 1] (BTFun (BTDict (BTVar 0) (BTVar 1)) (BTList (BTVar 1)))),
-    ("dict_len", BSch [0, 1] (BTFun (BTDict (BTVar 0) (BTVar 1)) BTInt)),
-    ("set_new", BSch [0] (BTFun BTUnit (BTSet (BTVar 0)))),
-    ("set_add", BSch [0] (BTFun (BTSet (BTVar 0)) (BTFun (BTVar 0) BTBool))),
-    ("set_has", BSch [0] (BTFun (BTSet (BTVar 0)) (BTFun (BTVar 0) BTBool))),
-    ("set_remove", BSch [0] (BTFun (BTSet (BTVar 0)) (BTFun (BTVar 0) BTBool))),
-    ("set_len", BSch [0] (BTFun (BTSet (BTVar 0)) BTInt)),
-    ("set_values", BSch [0] (BTFun (BTSet (BTVar 0)) (BTList (BTVar 0)))),
-    ("str_index_of", BSch [] (BTFun BTString (BTFun BTString BTInt))),
-    ("str_split", BSch [] (BTFun BTString (BTFun BTString (BTList BTString)))),
-    ("str_trim", BSch [] (BTFun BTString BTString)),
-    ("str_starts_with", BSch [] (BTFun BTString (BTFun BTString BTBool))),
-    ("str_ends_with", BSch [] (BTFun BTString (BTFun BTString BTBool))),
-    ("str_upper", BSch [] (BTFun BTString BTString)),
-    ("str_lower", BSch [] (BTFun BTString BTString)),
-    ("str_replace", BSch [] (BTFun BTString (BTFun BTString (BTFun BTString BTString)))),
-    ("is_valid_int", BSch [] (BTFun BTString BTBool)),
-    ("list_slice", BSch [0] (BTFun (BTList (BTVar 0)) (BTFun BTInt (BTFun BTInt (BTList (BTVar 0)))))),
-    ("read_line", BSch [] (BTFun BTUnit BTString)),
-    ("eprintln", BSch [0] (BTFun (BTVar 0) BTUnit)),
-    ("env_get", BSch [] (BTFun BTString BTString)),
-    ("exit_with", BSch [0] (BTFun BTInt (BTVar 0))),
-    ("time_ms", BSch [] (BTFun BTUnit BTInt)),
-    ("sleep_ms", BSch [] (BTFun BTInt BTUnit)),
-    ("append_file", BSch [] (BTFun BTString (BTFun BTString BTUnit))),
-    ("delete_file", BSch [] (BTFun BTString BTBool)),
-    ("make_dir", BSch [] (BTFun BTString BTUnit)),
-    ("is_dir", BSch [] (BTFun BTString BTBool)),
-    ("list_dir", BSch [] (BTFun BTString (BTList BTString))),
-    ("file_size", BSch [] (BTFun BTString BTInt)),
-    ("copy_file", BSch [] (BTFun BTString (BTFun BTString BTUnit))),
-    ("rename_file", BSch [] (BTFun BTString (BTFun BTString BTUnit))),
-    ("file_open", BSch [] (BTFun BTString (BTFun BTString BTInt))),
-    ("file_read_line", BSch [] (BTFun BTInt BTString)),
-    ("file_read_all", BSch [] (BTFun BTInt BTString)),
-    ("file_write", BSch [] (BTFun BTInt (BTFun BTString BTUnit))),
-    ("file_close", BSch [] (BTFun BTInt BTUnit)),
-    ("dir_open", BSch [] (BTFun BTString BTInt)),
-    ("dir_read", BSch [] (BTFun BTInt BTString)),
-    ("dir_close", BSch [] (BTFun BTInt BTUnit)),
-    ("__check_fallible_main", BSch [0] (BTFun (BTVar 0) BTUnit)),
-    ("tcp_listen", BSch [] (BTFun BTString (BTFun BTInt BTInt))),
-    ("tcp_local_port", BSch [] (BTFun BTInt BTInt)),
-    ("tcp_accept", BSch [] (BTFun BTInt BTInt)),
-    ("tcp_connect", BSch [] (BTFun BTString (BTFun BTInt BTInt))),
-    ("sock_send", BSch [] (BTFun BTInt (BTFun BTString BTInt))),
-    ("sock_recv", BSch [] (BTFun BTInt (BTFun BTInt BTString))),
-    ("sock_recv_all", BSch [] (BTFun BTInt (BTFun BTInt BTString))),
-    ("sock_close", BSch [] (BTFun BTInt BTUnit)),
-    ("panic", BSch [0] (BTFun BTString (BTVar 0)))
-  ]
+val default_type_env = [
+    ("print", BSch([0], BTFun(BTVar(0), BTUnit))),
+    ("println", BSch([0], BTFun(BTVar(0), BTUnit))),
+    ("to_string", BSch([0], BTFun(BTVar(0), BTString))),
+    ("not", BSch([], BTFun(BTBool, BTBool))),
+    ("abs", BSch([], BTFun(BTInt, BTInt))),
+    ("int_of_float", BSch([], BTFun(BTFloat, BTInt))),
+    ("float_of_int", BSch([], BTFun(BTInt, BTFloat))),
+    ("int_of_string", BSch([], BTFun(BTString, BTInt))),
+    ("float_of_string", BSch([], BTFun(BTString, BTFloat))),
+    ("str_len", BSch([], BTFun(BTString, BTInt))),
+    ("str_sub", BSch([], BTFun(BTString, BTFun(BTInt, BTFun(BTInt, BTString))))),
+    ("str_byte_at", BSch([], BTFun(BTString, BTFun(BTInt, BTInt)))),
+    ("char_from_code", BSch([], BTFun(BTInt, BTString))),
+    ("str_concat_list", BSch([], BTFun(BTList(BTString), BTString))),
+    ("list_len", BSch([0], BTFun(BTList(BTVar(0)), BTInt))),
+    ("is_empty", BSch([0], BTFun(BTList(BTVar(0)), BTBool))),
+    ("head", BSch([0], BTFun(BTList(BTVar(0)), BTVar(0)))),
+    ("tail", BSch([0], BTFun(BTList(BTVar(0)), BTList(BTVar(0))))),
+    ("list_nth", BSch([0], BTFun(BTList(BTVar(0)), BTFun(BTInt, BTVar(0))))),
+    ("list_rev", BSch([0], BTFun(BTList(BTVar(0)), BTList(BTVar(0))))),
+    ("list_append", BSch([0], BTFun(BTList(BTVar(0)), BTFun(BTList(BTVar(0)), BTList(BTVar(0)))))),
+    ("list_snoc", BSch([0], BTFun(BTList(BTVar(0)), BTFun(BTVar(0), BTList(BTVar(0)))))),
+    ("read_file", BSch([], BTFun(BTString, BTString))),
+    ("write_file", BSch([], BTFun(BTString, BTFun(BTString, BTUnit)))),
+    ("file_exists", BSch([], BTFun(BTString, BTBool))),
+    ("cli_args", BSch([], BTFun(BTUnit, BTList(BTString)))),
+    ("sys_exec", BSch([], BTFun(BTString, BTInt))),
+    ("host_os", BSch([], BTFun(BTUnit, BTString))),
+    ("host_arch", BSch([], BTFun(BTUnit, BTString))),
+    ("heap_live_count", BSch([], BTFun(BTUnit, BTInt))),
+    ("ptr_is_alive", BSch([0], BTFun(BTPtr(BTVar(0)), BTBool))),
+    ("sqrt", BSch([], BTFun(BTFloat, BTFloat))),
+    ("sin", BSch([], BTFun(BTFloat, BTFloat))),
+    ("cos", BSch([], BTFun(BTFloat, BTFloat))),
+    ("floor", BSch([], BTFun(BTFloat, BTFloat))),
+    ("ceil", BSch([], BTFun(BTFloat, BTFloat))),
+    ("atan", BSch([], BTFun(BTFloat, BTFloat))),
+    ("exp", BSch([], BTFun(BTFloat, BTFloat))),
+    ("log", BSch([], BTFun(BTFloat, BTFloat))),
+    ("round", BSch([], BTFun(BTFloat, BTFloat))),
+    ("pow", BSch([], BTFun(BTFloat, BTFun(BTFloat, BTFloat)))),
+    ("cptr_null", BSch([0], BTFun(BTUnit, BTPtr(BTVar(0))))),
+    ("cptr_is_null", BSch([0], BTFun(BTPtr(BTVar(0)), BTBool))),
+    ("rc_count", BSch([0], BTFun(BTVar(0), BTInt))),
+    ("rc_live_objects", BSch([], BTFun(BTUnit, BTInt))),
+    ("vec_new", BSch([0], BTFun(BTUnit, BTVector(BTVar(0))))),
+    ("vec_push", BSch([0], BTFun(BTVector(BTVar(0)), BTFun(BTVar(0), BTUnit)))),
+    ("vec_pop", BSch([0], BTFun(BTVector(BTVar(0)), BTVar(0)))),
+    ("vec_get", BSch([0], BTFun(BTVector(BTVar(0)), BTFun(BTInt, BTVar(0))))),
+    ("vec_set", BSch([0], BTFun(BTVector(BTVar(0)), BTFun(BTInt, BTFun(BTVar(0), BTUnit))))),
+    ("vec_len", BSch([0], BTFun(BTVector(BTVar(0)), BTInt))),
+    ("vec_to_list", BSch([0], BTFun(BTVector(BTVar(0)), BTList(BTVar(0))))),
+    ("vec_from_list", BSch([0], BTFun(BTList(BTVar(0)), BTVector(BTVar(0))))),
+    ("dict_new", BSch([0, 1], BTFun(BTUnit, BTDict(BTVar(0), BTVar(1))))),
+    ("dict_set", BSch([0, 1], BTFun(BTDict(BTVar(0), BTVar(1)), BTFun(BTVar(0), BTFun(BTVar(1), BTUnit))))),
+    ("dict_get", BSch([0, 1], BTFun(BTDict(BTVar(0), BTVar(1)), BTFun(BTVar(0), BTVar(1))))),
+    ("dict_get_or", BSch([0, 1], BTFun(BTDict(BTVar(0), BTVar(1)), BTFun(BTVar(0), BTFun(BTVar(1), BTVar(1)))))),
+    ("dict_has", BSch([0, 1], BTFun(BTDict(BTVar(0), BTVar(1)), BTFun(BTVar(0), BTBool)))),
+    ("dict_remove", BSch([0, 1], BTFun(BTDict(BTVar(0), BTVar(1)), BTFun(BTVar(0), BTBool)))),
+    ("dict_keys", BSch([0, 1], BTFun(BTDict(BTVar(0), BTVar(1)), BTList(BTVar(0))))),
+    ("dict_values", BSch([0, 1], BTFun(BTDict(BTVar(0), BTVar(1)), BTList(BTVar(1))))),
+    ("dict_len", BSch([0, 1], BTFun(BTDict(BTVar(0), BTVar(1)), BTInt))),
+    ("set_new", BSch([0], BTFun(BTUnit, BTSet(BTVar(0))))),
+    ("set_add", BSch([0], BTFun(BTSet(BTVar(0)), BTFun(BTVar(0), BTBool)))),
+    ("set_has", BSch([0], BTFun(BTSet(BTVar(0)), BTFun(BTVar(0), BTBool)))),
+    ("set_remove", BSch([0], BTFun(BTSet(BTVar(0)), BTFun(BTVar(0), BTBool)))),
+    ("set_len", BSch([0], BTFun(BTSet(BTVar(0)), BTInt))),
+    ("set_values", BSch([0], BTFun(BTSet(BTVar(0)), BTList(BTVar(0))))),
+    ("str_index_of", BSch([], BTFun(BTString, BTFun(BTString, BTInt)))),
+    ("str_split", BSch([], BTFun(BTString, BTFun(BTString, BTList(BTString))))),
+    ("str_trim", BSch([], BTFun(BTString, BTString))),
+    ("str_starts_with", BSch([], BTFun(BTString, BTFun(BTString, BTBool)))),
+    ("str_ends_with", BSch([], BTFun(BTString, BTFun(BTString, BTBool)))),
+    ("str_upper", BSch([], BTFun(BTString, BTString))),
+    ("str_lower", BSch([], BTFun(BTString, BTString))),
+    ("str_replace", BSch([], BTFun(BTString, BTFun(BTString, BTFun(BTString, BTString))))),
+    ("is_valid_int", BSch([], BTFun(BTString, BTBool))),
+    ("list_slice", BSch([0], BTFun(BTList(BTVar(0)), BTFun(BTInt, BTFun(BTInt, BTList(BTVar(0))))))),
+    ("read_line", BSch([], BTFun(BTUnit, BTString))),
+    ("eprintln", BSch([0], BTFun(BTVar(0), BTUnit))),
+    ("env_get", BSch([], BTFun(BTString, BTString))),
+    ("exit_with", BSch([0], BTFun(BTInt, BTVar(0)))),
+    ("time_ms", BSch([], BTFun(BTUnit, BTInt))),
+    ("sleep_ms", BSch([], BTFun(BTInt, BTUnit))),
+    ("append_file", BSch([], BTFun(BTString, BTFun(BTString, BTUnit)))),
+    ("delete_file", BSch([], BTFun(BTString, BTBool))),
+    ("make_dir", BSch([], BTFun(BTString, BTUnit))),
+    ("is_dir", BSch([], BTFun(BTString, BTBool))),
+    ("list_dir", BSch([], BTFun(BTString, BTList(BTString)))),
+    ("file_size", BSch([], BTFun(BTString, BTInt))),
+    ("copy_file", BSch([], BTFun(BTString, BTFun(BTString, BTUnit)))),
+    ("rename_file", BSch([], BTFun(BTString, BTFun(BTString, BTUnit)))),
+    ("file_open", BSch([], BTFun(BTString, BTFun(BTString, BTInt)))),
+    ("file_read_line", BSch([], BTFun(BTInt, BTString))),
+    ("file_read_all", BSch([], BTFun(BTInt, BTString))),
+    ("file_write", BSch([], BTFun(BTInt, BTFun(BTString, BTUnit)))),
+    ("file_close", BSch([], BTFun(BTInt, BTUnit))),
+    ("dir_open", BSch([], BTFun(BTString, BTInt))),
+    ("dir_read", BSch([], BTFun(BTInt, BTString))),
+    ("dir_close", BSch([], BTFun(BTInt, BTUnit))),
+    ("__check_fallible_main", BSch([0], BTFun(BTVar(0), BTUnit))),
+    ("tcp_listen", BSch([], BTFun(BTString, BTFun(BTInt, BTInt)))),
+    ("tcp_local_port", BSch([], BTFun(BTInt, BTInt))),
+    ("tcp_accept", BSch([], BTFun(BTInt, BTInt))),
+    ("tcp_connect", BSch([], BTFun(BTString, BTFun(BTInt, BTInt)))),
+    ("sock_send", BSch([], BTFun(BTInt, BTFun(BTString, BTInt)))),
+    ("sock_recv", BSch([], BTFun(BTInt, BTFun(BTInt, BTString)))),
+    ("sock_recv_all", BSch([], BTFun(BTInt, BTFun(BTInt, BTString)))),
+    ("sock_close", BSch([], BTFun(BTInt, BTUnit))),
+    ("panic", BSch([0], BTFun(BTString, BTVar(0))))
+];
 
-let check_program_stmts stmts =
-  let rec go xs env ctors structs subst nid last_ty =
-    match xs with
-    | [] -> last_ty
-    | stmt :: rest ->
-        match stmt with
-        | SType tname cdefs ->
-            let adt_ty = BTAdt tname in
-            let new_ctors =
-              core.list_map (func ca ->
-                match ca with
-                | (cname, arity) ->
-                    let rec mk_fn k n_acc =
-                      if k >= arity then n_acc
-                      else mk_fn (k + 1) (BTFun (BTVar (-(k + 1))) n_acc)
-                    in
-                    let full_ty = mk_fn 0 adt_ty in
-                    let qvars = core.list_map (func k -> -(k + 1)) (core.range 0 arity) in
-                    (cname, BSch qvars full_ty)
-              ) cdefs
-            in
-            go rest env (list_append new_ctors ctors) structs subst nid BTUnit
-        | SUnion tname mdefs ->
-            let adt_ty = BTAdt tname in
-            let new_ctors =
-              core.list_foldl (func acc m ->
-                match m with
-                | UMCtor cname arity ->
-                    (match env_lookup cname ctors with
-                    | Some _ -> acc
-                    | None ->
-                        let rec mk_fn k n_acc =
-                          if k >= arity then n_acc
-                          else mk_fn (k + 1) (BTFun (BTVar (-(k + 1))) n_acc)
-                        in
-                        let full_ty = mk_fn 0 adt_ty in
-                        let qvars = core.list_map (func k -> -(k + 1)) (core.range 0 arity) in
-                        (cname, BSch qvars full_ty) :: acc)
-                | UMType _ -> acc
-              ) [] mdefs
-            in
-            let resolved_ms =
-              core.list_map (func m ->
-                match m with
-                | UMType te -> ("", resolve_te te structs)
-                | UMCtor cname _ -> ("$ctor:" ++ cname, BTUnit)
-              ) mdefs
-            in
-            go rest env (list_append new_ctors ctors) (("$union:" ++ tname, resolved_ms) :: structs) subst nid BTUnit
-        | SStruct sname fdecls ->
-            let resolved_fs =
-              core.list_map (func fv ->
-                match fv with
-                | (fnm, te) -> (fnm, resolve_te te structs)
-              ) fdecls
-            in
-            go rest env ctors ((sname, resolved_fs) :: structs) subst nid BTUnit
-        | SLet is_rec pat val_e ->
-            if is_rec then
-              let nm = match pat with | PVar s -> s | _ -> panic "let rec requires var" in
-              let rec_tv = BTVar nid in
-              let env_r = (nm, BSch [] rec_tv) :: env in
-              let (tv, s1, n1) = infer_expr val_e env_r ctors structs subst (nid + 1) in
-              let s2 = unify_ty rec_tv tv s1 in
-              let rty = default_int_lits (apply_ty s2 rec_tv) in
-              let sch = generalize env s2 rty in
-              let next_s = if is_empty (env_free_vars s2 env) then [] else s2 in
-              go rest ((nm, sch) :: env) ctors structs next_s n1 rty
-            else
-              let (tv, s1, n1) = infer_expr val_e env ctors structs subst nid in
-              let (tp, bs, s2, n2) = infer_pat pat env ctors s1 n1 in
-              let s3 = unify_ty tp tv s2 in
-              let bs_sch = core.list_map (func kv -> match kv with | (k, v) -> (k, generalize env s3 (default_int_lits (apply_ty s3 v)))) bs in
-              let next_s = if is_empty (env_free_vars s3 env) then [] else s3 in
-              go rest (list_append bs_sch env) ctors structs next_s n2 (default_int_lits (apply_ty s3 tv))
-        | SVar pat val_e ->
-            let (tv, s1, n1) = infer_expr val_e env ctors structs subst nid in
-            let (tp, bs, s2, n2) = infer_pat pat env ctors s1 n1 in
-            let s3 = unify_ty tp tv s2 in
-            let bs_sch = core.list_map (func kv -> match kv with | (k, v) -> (k, BMutable (apply_ty s3 v))) bs in
-            go rest (list_append bs_sch env) ctors structs s3 n2 (apply_ty s3 tv)
-        | SDefer act ->
-            let (_, s1, n1) = infer_expr act env ctors structs subst nid in
-            go rest env ctors structs s1 n1 BTUnit
-        | SExtern cml_name _ ptes ret_te ->
-            let rty = resolve_te ret_te structs in
-            let fty =
-              if is_empty ptes then BTFun BTUnit rty
-              else
-                let pts = core.list_map (func te -> resolve_te te structs) ptes in
-                let rec build_fn ps =
-                  match ps with
-                  | [] -> rty
-                  | p :: ps_rest -> BTFun p (build_fn ps_rest)
-                in
-                build_fn pts
-            in
-            go rest ((cml_name, BSch [] fty) :: env) ctors structs subst nid fty
-        | SExpr e ->
-            let (te, s1, n1) = infer_expr e env ctors structs subst nid in
-            let next_s = if is_empty (env_free_vars s1 env) then [] else s1 in
-            go rest env ctors structs next_s n1 (default_int_lits (apply_ty s1 te))
-  in
-  go stmts default_type_env [] [] [] 10 BTUnit
+let check_program_stmts = func(stmts):
+                              let go = func(xs, env, ctors, structs, subst, nid, last_ty):
+                                           match (xs) with:
+                                           | [] -> return last_ty;
+                                           | stmt :: rest ->
+                                               match (stmt) with:
+                                               | SType(tname, cdefs) ->
+                                                   val adt_ty = BTAdt(tname);
+                                                   let mk_ctor = func(ca):
+                                                                     match (ca) with:
+                                                                     | (cname, arity) ->
+                                                                         let mk_fn = func(k, n_acc):
+                                                                                         if (k >= arity): return n_acc;
+                                                                                         else: return mk_fn(k + 1, BTFun(BTVar(-(k + 1)), n_acc));
+                                                                         val full_ty = mk_fn(0, adt_ty);
+                                                                         val qvars = core.list_map(func(k): return -(k + 1), core.range(0, arity));
+                                                                         return (cname, BSch(qvars, full_ty));
+                                                   val new_ctors = core.list_map(mk_ctor, cdefs);
+                                                   return go(rest, env, list_append(new_ctors, ctors), ("$adt:" ++ tname, []) :: structs, subst, nid, BTUnit);
+                                               | SUnion(tname, mdefs) ->
+                                                   val adt_ty = BTAdt(tname);
+                                                   let add_union_ctor = func(acc, m):
+                                                                            match (m) with:
+                                                                            | UMCtor(cname, arity) ->
+                                                                                match (env_lookup(cname, ctors)) with:
+                                                                                | Some(_) -> return acc;
+                                                                                | None ->
+                                                                                    let mk_fn = func(k, n_acc):
+                                                                                                    if (k >= arity): return n_acc;
+                                                                                                    else: return mk_fn(k + 1, BTFun(BTVar(-(k + 1)), n_acc));
+                                                                                    val full_ty = mk_fn(0, adt_ty);
+                                                                                    val qvars = core.list_map(func(k): return -(k + 1), core.range(0, arity));
+                                                                                    return (cname, BSch(qvars, full_ty)) :: acc;
+                                                                            | UMType(_) -> return acc;
+                                                   val new_ctors = core.list_foldl(add_union_ctor, [], mdefs);
+                                                   let res_member = func(m):
+                                                                        match (m) with:
+                                                                        | UMType(te) -> return ("", resolve_te(te, structs));
+                                                                        | UMCtor(cname, _) -> return ("$ctor:" ++ cname, BTUnit);
+                                                   val resolved_ms = core.list_map(res_member, mdefs);
+                                                   return go(rest, env, list_append(new_ctors, ctors), ("$union:" ++ tname, resolved_ms) :: structs, subst, nid, BTUnit);
+                                               | SStruct(sname, fdecls) ->
+                                                   let res_field = func(fv):
+                                                                       match (fv) with:
+                                                                       | (fnm, te) -> return (fnm, resolve_te(te, structs));
+                                                   val resolved_fs = core.list_map(res_field, fdecls);
+                                                   return go(rest, env, ctors, (sname, resolved_fs) :: structs, subst, nid, BTUnit);
+                                               | SLet(is_rec, pat, val_e) ->
+                                                   if (is_rec):
+                                                       val nm = match (pat) with: | PVar(s) -> s | _ -> panic("let rec requires var");
+                                                       val rec_tv = BTVar(nid);
+                                                       val env_r = (nm, BSch([], rec_tv)) :: env;
+                                                       val (tv, s1, n1) = infer_expr(val_e, env_r, ctors, structs, subst, nid + 1);
+                                                       val s2 = unify_ty(rec_tv, tv, s1);
+                                                       val rty = default_int_lits(apply_ty(s2, rec_tv));
+                                                       val sch = generalize(env, s2, rty);
+                                                       val next_s = if (is_empty(env_free_vars(s2, env))): [] else: s2;
+                                                       return go(rest, (nm, sch) :: env, ctors, structs, next_s, n1, rty);
+                                                   else:
+                                                       val (tv, s1, n1) = infer_expr(val_e, env, ctors, structs, subst, nid);
+                                                       val (tp, bs, s2, n2) = infer_pat(pat, env, ctors, s1, n1);
+                                                       val s3 = unify_ty(tp, tv, s2);
+                                                       val bs_sch = core.list_map(func(kv): match (kv) with: | (k, v) -> return (k, generalize(env, s3, default_int_lits(apply_ty(s3, v)))), bs);
+                                                       val next_s = if (is_empty(env_free_vars(s3, env))): [] else: s3;
+                                                       return go(rest, list_append(bs_sch, env), ctors, structs, next_s, n2, default_int_lits(apply_ty(s3, tv)));
+                                               | SVar(pat, val_e) ->
+                                                   val (tv, s1, n1) = infer_expr(val_e, env, ctors, structs, subst, nid);
+                                                   val (tp, bs, s2, n2) = infer_pat(pat, env, ctors, s1, n1);
+                                                   val s3 = unify_ty(tp, tv, s2);
+                                                   val bs_sch = core.list_map(func(kv): match (kv) with: | (k, v) -> return (k, BMutable(apply_ty(s3, v))), bs);
+                                                   return go(rest, list_append(bs_sch, env), ctors, structs, s3, n2, apply_ty(s3, tv));
+                                               | SDefer(act) ->
+                                                   val (_, s1, n1) = infer_expr(act, env, ctors, structs, subst, nid);
+                                                   return go(rest, env, ctors, structs, s1, n1, BTUnit);
+                                               | SExtern(cml_name, _, ptes, ret_te) ->
+                                                   val rty = resolve_te(ret_te, structs);
+                                                   val fty =
+                                                       if (is_empty(ptes)):
+                                                           BTFun(BTUnit, rty);
+                                                       else:
+                                                           val pts = core.list_map(func(te): return resolve_te(te, structs), ptes);
+                                                           let build_fn = func(ps):
+                                                                              match (ps) with:
+                                                                              | [] -> return rty;
+                                                                              | p :: ps_rest -> return BTFun(p, build_fn(ps_rest));
+                                                           build_fn(pts);
+                                                   return go(rest, (cml_name, BSch([], fty)) :: env, ctors, structs, subst, nid, fty);
+                                               | SExpr(e) ->
+                                                   val (te, s1, n1) = infer_expr(e, env, ctors, structs, subst, nid);
+                                                   val next_s = if (is_empty(env_free_vars(s1, env))): [] else: s1;
+                                                   return go(rest, env, ctors, structs, next_s, n1, default_int_lits(apply_ty(s1, te)));
+                              return go(stmts, default_type_env, [], [], [], 10, BTUnit);

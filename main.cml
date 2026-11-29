@@ -1,654 +1,780 @@
 -- Native cross-platform CommonML compiler, build tool, and package manager.
 -- Emits LLVM IR (clang/llc), portable C99, and Mach-O arm64 objects.
-let core = import "std/core"
-let mod = import "module_loader.cml"
-let tc = import "typecheck.cml"
-let cg = import "llvm_codegen.cml"
-let arm = import "arm64.cml"
-let cbe = import "c_backend.cml"
-let pkg = import "pkg.cml"
+let core = import "std/core";
+let mod = import "module_loader.cml";
+let tc = import "typecheck.cml";
+let cg = import "llvm_codegen.cml";
+let arm = import "arm64.cml";
+let cbe = import "c_backend.cml";
+let pkg = import "pkg.cml";
 
-let os = host_os ()
-let arch = host_arch ()
-let is_win = os == "windows"
+val os = host_os();
+val arch = host_arch();
+val is_win = os == "windows";
 
-let first_existing xs =
-  let rec go ys =
-    match ys with
-    | [] -> ""
-    | p :: rest -> if p != "" && file_exists p then p else go rest
-  in
-  go xs
+let first_existing = func(xs):
+                         let go = func(ys):
+                                      match (ys) with:
+                                      | [] -> return "";
+                                      | p :: rest ->
+                                          if (p != "" && file_exists(p)):
+                                              return p;
+                                          else:
+                                              return go(rest);
+                         return go(xs);
 
-let home_dir _ =
-  if is_win then
-    let up = env_get "USERPROFILE" in
-    if up != "" then up else env_get "HOME"
-  else env_get "HOME"
+let home_dir = func():
+                   if (is_win):
+                       val up = env_get("USERPROFILE");
+                       if (up != ""):
+                           return up;
+                       else:
+                           return env_get("HOME");
+                   else:
+                       return env_get("HOME");
 
-let find_stdlib_dir _ =
-  let explicit = env_get "CML_STDLIB" in
-  if explicit != "" then explicit
-  else
-    let root = env_get "CML_ROOT" in
-    let home = home_dir () in
-    let cands =
-      (list_append
-        (if root != "" then [root ++ "/stdlib/core.cml"] else [])
-        (list_append
-          ["stdlib/core.cml", "../stdlib/core.cml"]
-          (if home != "" then
-             [home ++ "/.local/share/commonml/stdlib/core.cml",
-              home ++ "/.cml/share/commonml/stdlib/core.cml"]
-           else [])))
-    in
-    let rec check xs =
-      match xs with
-      | [] ->
-          if is_win then "C:/Program Files/CommonML/share/commonml/stdlib"
-          else if file_exists "/usr/local/share/commonml/stdlib/core.cml" then "/usr/local/share/commonml/stdlib"
-          else "/usr/share/commonml/stdlib"
-      | p :: rest ->
-          if file_exists p then str_sub p 0 (str_len p - str_len "/core.cml")
-          else check rest
-    in
-    check cands
+let find_stdlib_dir = func():
+                          val explicit = env_get("CML_STDLIB");
+                          if (explicit != ""):
+                              return explicit;
+                          else:
+                              val root = env_get("CML_ROOT");
+                              val home = home_dir();
+                              val cands =
+                                  (list_append(
+                                      if (root != ""): [root ++ "/stdlib/core.cml"] else: [],
+                                      list_append(
+                                          ["stdlib/core.cml", "../stdlib/core.cml"],
+                                          if (home != ""):
+                                              [home ++ "/.local/share/commonml/stdlib/core.cml",
+                                               home ++ "/.cml/share/commonml/stdlib/core.cml"];
+                                          else:
+                                              [])));
+                              let check = func(xs):
+                                              match (xs) with:
+                                              | [] ->
+                                                  if (is_win):
+                                                      return "C:/Program Files/CommonML/share/commonml/stdlib";
+                                                  else if (file_exists("/usr/local/share/commonml/stdlib/core.cml")):
+                                                      return "/usr/local/share/commonml/stdlib";
+                                                  else:
+                                                      return "/usr/share/commonml/stdlib";
+                                              | p :: rest ->
+                                                  if (file_exists(p)):
+                                                      return str_sub(p, 0, str_len(p) - str_len("/core.cml"));
+                                                  else:
+                                                      return check(rest);
+                              return check(cands);
 
-let find_runtime_object _ =
-  let explicit = env_get "CML_RUNTIME_OBJECT" in
-  if explicit != "" then explicit
-  else
-    let root = env_get "CML_ROOT" in
-    let home = home_dir () in
-    let home_cands =
-      if home != "" then
-        [home ++ "/.local/share/commonml/runtime.o",
-         home ++ "/.local/share/commonml/runtime.obj",
-         home ++ "/.cml/share/commonml/runtime.o",
-         home ++ "/.cml/share/commonml/runtime.obj"]
-      else []
-    in
-    let local_cands =
-      ["build/native/runtime.o", "build/native/runtime.obj",
-       "build/runtime.o", "build/runtime.obj",
-       "runtime.o", "runtime.obj"]
-    in
-    let root_cands =
-      if root != "" then
-        [root ++ "/build/native/runtime.o", root ++ "/build/native/runtime.obj",
-         root ++ "/build/runtime.o", root ++ "/build/runtime.obj",
-         root ++ "/runtime.o", root ++ "/runtime.obj"]
-      else []
-    in
-    let base_cands = list_append root_cands (list_append local_cands home_cands) in
-    let found = first_existing base_cands in
-    if found != "" then found
-    else if is_win then
-      first_existing ["C:/Program Files/CommonML/share/commonml/runtime.obj",
-                      "C:/Program Files/CommonML/share/commonml/runtime.o"]
-    else
-      first_existing ["/usr/local/share/commonml/runtime.o",
-                      "/usr/share/commonml/runtime.o"]
+let find_runtime_object = func():
+                              val explicit = env_get("CML_RUNTIME_OBJECT");
+                              if (explicit != ""):
+                                  return explicit;
+                              else:
+                                  val root = env_get("CML_ROOT");
+                                  val home = home_dir();
+                                  val home_cands =
+                                      if (home != ""):
+                                          [home ++ "/.local/share/commonml/runtime.o",
+                                           home ++ "/.local/share/commonml/runtime.obj",
+                                           home ++ "/.cml/share/commonml/runtime.o",
+                                           home ++ "/.cml/share/commonml/runtime.obj"];
+                                      else:
+                                          [];
+                                  val local_cands =
+                                      ["build/native/runtime.o", "build/native/runtime.obj",
+                                       "build/runtime.o", "build/runtime.obj",
+                                       "runtime.o", "runtime.obj"];
+                                  val root_cands =
+                                      if (root != ""):
+                                          [root ++ "/build/native/runtime.o", root ++ "/build/native/runtime.obj",
+                                           root ++ "/build/runtime.o", root ++ "/build/runtime.obj",
+                                           root ++ "/runtime.o", root ++ "/runtime.obj"];
+                                      else:
+                                          [];
+                                  val base_cands = list_append(root_cands, list_append(local_cands, home_cands));
+                                  val found = first_existing(base_cands);
+                                  if (found != ""):
+                                      return found;
+                                  else if (is_win):
+                                      return first_existing(["C:/Program Files/CommonML/share/commonml/runtime.obj",
+                                                             "C:/Program Files/CommonML/share/commonml/runtime.o"]);
+                                  else:
+                                      return first_existing(["/usr/local/share/commonml/runtime.o",
+                                                             "/usr/share/commonml/runtime.o"]);
 
-let find_runtime_c _ =
-  let explicit = env_get "CML_RUNTIME_C" in
-  if explicit != "" then explicit
-  else
-    let root = env_get "CML_ROOT" in
-    let home = home_dir () in
-    let cands =
-      (list_append
-        (if root != "" then [root ++ "/runtime/cml_rt.c"] else [])
-        (list_append
-          ["runtime/cml_rt.c", "../runtime/cml_rt.c"]
-          (if home != "" then
-             [home ++ "/.local/share/commonml/runtime/cml_rt.c",
-              home ++ "/.cml/share/commonml/runtime/cml_rt.c"]
-           else [])))
-    in
-    let found = first_existing cands in
-    if found != "" then found
-    else if is_win then "C:/Program Files/CommonML/share/commonml/runtime/cml_rt.c"
-    else if file_exists "/usr/local/share/commonml/runtime/cml_rt.c" then "/usr/local/share/commonml/runtime/cml_rt.c"
-    else "/usr/share/commonml/runtime/cml_rt.c"
+let find_runtime_c = func():
+                         val explicit = env_get("CML_RUNTIME_C");
+                         if (explicit != ""):
+                             return explicit;
+                         else:
+                             val root = env_get("CML_ROOT");
+                             val home = home_dir();
+                             val cands =
+                                 (list_append(
+                                     if (root != ""): [root ++ "/runtime/cml_rt.c"] else: [],
+                                     list_append(
+                                         ["runtime/cml_rt.c", "../runtime/cml_rt.c"],
+                                         if (home != ""):
+                                             [home ++ "/.local/share/commonml/runtime/cml_rt.c",
+                                              home ++ "/.cml/share/commonml/runtime/cml_rt.c"];
+                                         else:
+                                             [])));
+                             val found = first_existing(cands);
+                             if (found != ""):
+                                 return found;
+                             else if (is_win):
+                                 return "C:/Program Files/CommonML/share/commonml/runtime/cml_rt.c";
+                             else if (file_exists("/usr/local/share/commonml/runtime/cml_rt.c")):
+                                 return "/usr/local/share/commonml/runtime/cml_rt.c";
+                             else:
+                                 return "/usr/share/commonml/runtime/cml_rt.c";
 
-let find_self_compiler _ =
-  let explicit = env_get "CML_COMPILER" in
-  if explicit != "" && file_exists explicit then explicit
-  else
-    let root = env_get "CML_ROOT" in
-    let home = home_dir () in
-    let cands =
-      if is_win then
-        (list_append
-          (if root != "" then [root ++ "/build/native/cml.exe"] else [])
-          (list_append
-            ["build/native/cml.exe"]
-            (if home != "" then
-               [home ++ "/.local/bin/cml.exe", home ++ "/.cml/bin/cml.exe",
-                "C:/Program Files/CommonML/bin/cml.exe"]
-             else ["C:/Program Files/CommonML/bin/cml.exe"])))
-      else
-        (list_append
-          (if root != "" then [root ++ "/build/native/cml"] else [])
-          (list_append
-            ["build/native/cml"]
-            (if home != "" then
-               [home ++ "/.local/bin/cml", home ++ "/.cml/bin/cml",
-                "/usr/local/bin/cml", "/usr/bin/cml"]
-             else ["/usr/local/bin/cml", "/usr/bin/cml"])))
-    in
-    let found = first_existing cands in
-    if found != "" then found else if is_win then "cml.exe" else "cml"
+let find_self_compiler = func():
+                             val explicit = env_get("CML_COMPILER");
+                             if (explicit != "" && file_exists(explicit)):
+                                 return explicit;
+                             else:
+                                 val root = env_get("CML_ROOT");
+                                 val home = home_dir();
+                                 val cands =
+                                     if (is_win):
+                                         (list_append(
+                                             if (root != ""): [root ++ "/build/native/cml.exe"] else: [],
+                                             list_append(
+                                                 ["build/native/cml.exe"],
+                                                 if (home != ""):
+                                                     [home ++ "/.local/bin/cml.exe", home ++ "/.cml/bin/cml.exe",
+                                                      "C:/Program Files/CommonML/bin/cml.exe"];
+                                                 else:
+                                                     ["C:/Program Files/CommonML/bin/cml.exe"])));
+                                     else:
+                                         (list_append(
+                                             if (root != ""): [root ++ "/build/native/cml"] else: [],
+                                             list_append(
+                                                 ["build/native/cml"],
+                                                 if (home != ""):
+                                                     [home ++ "/.local/bin/cml", home ++ "/.cml/bin/cml",
+                                                      "/usr/local/bin/cml", "/usr/bin/cml"];
+                                                 else:
+                                                     ["/usr/local/bin/cml", "/usr/bin/cml"])));
+                                 val found = first_existing(cands);
+                                 if (found != ""):
+                                     return found;
+                                 else if (is_win):
+                                     return "cml.exe";
+                                 else:
+                                     return "cml";
 
-let compile_file_to_llvm_pkgs legacy in_file print_last pkg_roots =
-  let stdlib_dir = find_stdlib_dir () in
-  let stmts = mod.bundle_mode_pkgs (not legacy) in_file stdlib_dir pkg_roots in
-  let ty = tc.check_program_stmts stmts in
-  let ir = cg.compile_program_to_llvm stmts print_last in
-  (ty, ir)
+let compile_file_to_llvm_pkgs = func(legacy, in_file, print_last, pkg_roots):
+                                    val stdlib_dir = find_stdlib_dir();
+                                    val stmts = mod.bundle_mode_pkgs(not(legacy), in_file, stdlib_dir, pkg_roots);
+                                    val ty = tc.check_program_stmts(stmts);
+                                    val ir = cg.compile_program_to_llvm(stmts, print_last);
+                                    return (ty, ir);
 
-let print_usage _ =
-  println "Usage: cml <command> [options]"
-  println "       cml [options] <input.cml> [extra.c / -l<lib> / -L<dir>]"
-  println ""
-  println "Commands:"
-  println "  build [file.cml]          Build current build.cml project or a .cml file"
-  println "  run [file.cml] [-- args]  Build and run current project or a .cml file"
-  println "  check [file.cml]          Parse and typecheck current project or a .cml file"
-  println "  test                      Run project tests in tests/"
-  println "  new <name> [--lib|--web]  Scaffold a new CommonML project (like cargo new)"
-  println "  init [--lib|--web]        Initialize build.cml in current directory"
-  println "  add <name> --path <dir>   Add a local dependency to build.cml"
-  println "  add <name> --git <url>    Add a Git dependency to build.cml"
-  println "  install                   Resolve/install dependencies from build.cml"
-  println "  pkg list                  Show project info and resolved dependencies"
-  println "  self-host [--update-seed] Rebuild cml from main.cml (and optionally cml_seed.c)"
-  println ""
-  println "Compiler options:"
-  println "  -o <output>     Output executable, object, .ll, or .c path"
-  println "  --emit-llvm     Write LLVM IR (.ll) only"
-  println "  --emit-c        Write portable C99 (.c) only"
-  println "  --emit-object   Write a native object file"
-  println "  --check         Parse and typecheck only"
-  println "  --legacy        Read bootstrap-era sources"
-  println "  --print-last    Print final top-level expression value"
-  println "  -l<lib>         Link native C library (e.g. -lsqlite3, -lcurl)"
-  println "  -L<dir>         Add native library search path"
+let print_usage = func():
+                      println("Usage: cml <command> [options]");
+                      println("       cml [options] <input.cml> [extra.c / -l<lib> / -L<dir>]");
+                      println("");
+                      println("Commands:");
+                      println("  build [file.cml]          Build current build.cml project or a .cml file");
+                      println("  run [file.cml] [-- args]  Build and run current project or a .cml file");
+                      println("  check [file.cml]          Parse and typecheck current project or a .cml file");
+                      println("  test                      Run project tests in tests/");
+                      println("  new <name> [--lib|--web]  Scaffold a new CommonML project (like cargo new)");
+                      println("  init [--lib|--web]        Initialize build.cml in current directory");
+                      println("  add <name> --path <dir>   Add a local dependency to build.cml");
+                      println("  add <name> --git <url>    Add a Git dependency to build.cml");
+                      println("  install                   Resolve/install dependencies from build.cml");
+                      println("  pkg list                  Show project info and resolved dependencies");
+                      println("  self-host [--update-seed] Rebuild cml from main.cml (and optionally cml_seed.c)");
+                      println("");
+                      println("Compiler options:");
+                      println("  -o <output>     Output executable, object, .ll, or .c path");
+                      println("  --emit-llvm     Write LLVM IR (.ll) only");
+                      println("  --emit-c        Write portable C99 (.c) only");
+                      println("  --emit-object   Write a native object file");
+                      println("  --check         Parse and typecheck only");
+                      println("  --legacy        Read bootstrap-era sources");
+                      println("  --print-last    Print final top-level expression value");
+                      println("  -l<lib>         Link native C library (e.g. -lsqlite3, -lcurl)");
+                      println("  -L<dir>         Add native library search path");
+                      return ();
 
-let shell_quote s =
-  if is_win then "\"" ++ str_replace s "\"" "\\\"" ++ "\""
-  else "'" ++ str_replace s "'" "'\"'\"'" ++ "'"
+let shell_quote = func(s):
+                      if (is_win):
+                          return "\"" ++ str_replace(s, "\"", "\\\"") ++ "\"";
+                      else:
+                          return "'" ++ str_replace(s, "'", "'\"'\"'") ++ "'";
 
-let run_shell cmd =
-  if is_win then sys_exec ("(" ++ cmd ++ ")")
-  else sys_exec cmd
+let run_shell = func(cmd):
+                    if (is_win):
+                        return sys_exec("(" ++ cmd ++ ")");
+                    else:
+                        return sys_exec(cmd);
 
-let has_tool name =
-  if is_win then sys_exec ("where " ++ shell_quote name ++ " >nul 2>nul") == 0
-  else sys_exec ("command -v " ++ shell_quote name ++ " >/dev/null 2>&1") == 0
+let has_tool = func(name):
+                   if (is_win):
+                       return sys_exec("where " ++ shell_quote(name) ++ " >nul 2>nul") == 0;
+                   else:
+                       return sys_exec("command -v " ++ shell_quote(name) ++ " >/dev/null 2>&1") == 0;
 
-let pick_c_compiler _ =
-  let env_cc = env_get "CML_CC" in
-  if env_cc != "" then env_cc
-  else if has_tool "clang" then "clang"
-  else if is_win then
-    if has_tool "gcc" then "gcc"
-    else if has_tool "cl" then "cl"
-    else ""
-  else
-    if has_tool "cc" then "cc"
-    else if has_tool "gcc" then "gcc"
-    else ""
+let pick_c_compiler = func():
+                          val env_cc = env_get("CML_CC");
+                          if (env_cc != ""):
+                              return env_cc;
+                          else if (has_tool("clang")):
+                              return "clang";
+                          else if (is_win):
+                              if (has_tool("gcc")):
+                                  return "gcc";
+                              else if (has_tool("cl")):
+                                  return "cl";
+                              else:
+                                  return "";
+                          else:
+                              if (has_tool("cc")):
+                                  return "cc";
+                              else if (has_tool("gcc")):
+                                  return "gcc";
+                              else:
+                                  return "";
 
-let is_msvc cc = is_win && (cc == "cl" || str_ends_with cc "\\cl.exe" || str_ends_with cc "/cl.exe" || cc == "cl.exe")
+let is_msvc = func(cc):
+                  return is_win && (cc == "cl" || str_ends_with(cc, "\\cl.exe") || str_ends_with(cc, "/cl.exe") || cc == "cl.exe");
 
-let rec join_flags xs =
-  match xs with
-  | [] -> ""
-  | x :: rest -> " " ++ x ++ join_flags rest
+let join_flags = func(xs):
+                     match (xs) with:
+                     | [] -> return "";
+                     | x :: rest -> return " " ++ x ++ join_flags(rest);
 
-let rec join_quoted_args xs =
-  match xs with
-  | [] -> ""
-  | x :: rest -> " " ++ shell_quote x ++ join_quoted_args rest
+let join_quoted_args = func(xs):
+                           match (xs) with:
+                           | [] -> return "";
+                           | x :: rest -> return " " ++ shell_quote(x) ++ join_quoted_args(rest);
 
-let default_link_libs cc =
-  if is_win then
-    if is_msvc cc then " ws2_32.lib"
-    else " -lws2_32"
-  else if os == "linux" || os == "freebsd" then " -lm"
-  else ""
+let default_link_libs = func(cc):
+                            if (is_win):
+                                if (is_msvc(cc)):
+                                    return " ws2_32.lib";
+                                else:
+                                    return " -lws2_32";
+                            else if (os == "linux" || os == "freebsd"):
+                                return " -lm";
+                            else:
+                                return "";
 
-let is_link_arg a =
-  (str_starts_with a "-l" || str_starts_with a "-L" || str_starts_with a "-I" ||
-   str_starts_with a "-Wl," || str_ends_with a ".c" || str_ends_with a ".o" ||
-   str_ends_with a ".obj" || str_ends_with a ".a" || str_ends_with a ".lib" ||
-   str_ends_with a ".so" || str_ends_with a ".dylib" || str_ends_with a ".dll")
+let is_link_arg = func(a):
+                      return (str_starts_with(a, "-l") || str_starts_with(a, "-L") || str_starts_with(a, "-I") ||
+                              str_starts_with(a, "-Wl,") || str_ends_with(a, ".c") || str_ends_with(a, ".o") ||
+                              str_ends_with(a, ".obj") || str_ends_with(a, ".a") || str_ends_with(a, ".lib") ||
+                              str_ends_with(a, ".so") || str_ends_with(a, ".dylib") || str_ends_with(a, ".dll"));
 
-let rec parse_cli args in_f out_f emit_ll emit_c print_last link_args has_c =
-  match args with
-  | [] -> (in_f, out_f, emit_ll, emit_c, print_last, list_rev link_args, has_c)
-  | a :: rest ->
-      if a == "-o" then
-        if is_empty rest then panic "compiler error: -o requires an argument"
-        else parse_cli (tail rest) in_f (head rest) emit_ll emit_c print_last link_args has_c
-      else if a == "--legacy" || a == "--emit-object" || a == "--check" then
-        parse_cli rest in_f out_f emit_ll emit_c print_last link_args has_c
-      else if a == "--emit-llvm" then
-        parse_cli rest in_f out_f true emit_c print_last link_args has_c
-      else if a == "--emit-c" then
-        parse_cli rest in_f out_f emit_ll true print_last link_args has_c
-      else if a == "--print-last" then
-        parse_cli rest in_f out_f emit_ll emit_c true link_args has_c
-      else if is_link_arg a then
-        let c_flag = has_c || str_ends_with a ".c" in
-        parse_cli rest in_f out_f emit_ll emit_c print_last (shell_quote a :: link_args) c_flag
-      else
-        parse_cli rest a out_f emit_ll emit_c print_last link_args has_c
+let parse_cli = func(args, in_f, out_f, emit_ll, emit_c, print_last, link_args, has_c):
+                    match (args) with:
+                    | [] -> return (in_f, out_f, emit_ll, emit_c, print_last, list_rev(link_args), has_c);
+                    | a :: rest ->
+                        if (a == "-o"):
+                            if (is_empty(rest)):
+                                return panic("compiler error: -o requires an argument");
+                            else:
+                                return parse_cli(tail(rest), in_f, head(rest), emit_ll, emit_c, print_last, link_args, has_c);
+                        else if (a == "--legacy" || a == "--emit-object" || a == "--check"):
+                            return parse_cli(rest, in_f, out_f, emit_ll, emit_c, print_last, link_args, has_c);
+                        else if (a == "--emit-llvm"):
+                            return parse_cli(rest, in_f, out_f, true, emit_c, print_last, link_args, has_c);
+                        else if (a == "--emit-c"):
+                            return parse_cli(rest, in_f, out_f, emit_ll, true, print_last, link_args, has_c);
+                        else if (a == "--print-last"):
+                            return parse_cli(rest, in_f, out_f, emit_ll, emit_c, true, link_args, has_c);
+                        else if (is_link_arg(a)):
+                            val c_flag = has_c || str_ends_with(a, ".c");
+                            return parse_cli(rest, in_f, out_f, emit_ll, emit_c, print_last, shell_quote(a) :: link_args, c_flag);
+                        else:
+                            return parse_cli(rest, a, out_f, emit_ll, emit_c, print_last, link_args, has_c);
 
-let compile_via_llvm_or_c ir out_path obj_only link_args =
-  let cc = pick_c_compiler () in
-  let use_clang = str_index_of cc "clang" >= 0 in
-  let has_llc = has_tool "llc" in
-  let force_c = env_get "CML_BACKEND" == "c" in
-  let rt_obj = find_runtime_object () in
-  let rt_src = if rt_obj == "" then find_runtime_c () else "" in
-  let _ = if rt_obj == "" && not (file_exists rt_src) then panic "compiler error: runtime object/source not found" else () in
-  let extra_flags = join_flags link_args in
-  if obj_only then
-    if use_clang && not force_c then
-      let tmp_ll = out_path ++ ".ll" in
-      let _ = write_file tmp_ll ir in
-      let cmd = shell_quote cc ++ " -Wno-override-module -x ir -O2 -c " ++ shell_quote tmp_ll ++ " -o " ++ shell_quote out_path in
-      let st = run_shell cmd in
-      let _ = delete_file tmp_ll in
-      if st != 0 then panic "native object compilation failed" else ()
-    else if has_llc && not force_c then
-      let tmp_ll = out_path ++ ".ll" in
-      let _ = write_file tmp_ll ir in
-      let cmd = "llc -O=1 -filetype=obj " ++ shell_quote tmp_ll ++ " -o " ++ shell_quote out_path in
-      let st = run_shell cmd in
-      let _ = delete_file tmp_ll in
-      if st != 0 then panic "native object compilation failed" else ()
-    else
-      let _ = if cc == "" then panic "compiler error: no clang, llc, or C compiler found in PATH" else () in
-      let tmp_c = out_path ++ ".c" in
-      let _ = write_file tmp_c (cbe.compile_to_c ir) in
-      let cmd =
-        if is_msvc cc then
-          shell_quote cc ++ " /nologo /O2 /c " ++ shell_quote tmp_c ++ " /Fo" ++ shell_quote out_path
-        else
-          shell_quote cc ++ " -O2 -c " ++ shell_quote tmp_c ++ " -o " ++ shell_quote out_path
-      in
-      let st = run_shell cmd in
-      let _ = delete_file tmp_c in
-      if st != 0 then panic "native object compilation failed" else ()
-  else
-    let _ = if cc == "" then panic "compiler error: no C compiler (clang/gcc/cc/cl) found in PATH" else () in
-    let rt_input = if rt_obj != "" then shell_quote rt_obj else shell_quote rt_src in
-    let libs = default_link_libs cc in
-    if use_clang && not (is_msvc cc) && not force_c then
-      let tmp_ll = out_path ++ ".tmp.ll" in
-      let obj_ext = if is_win then ".obj" else ".o" in
-      let env_obj = env_get "CML_OBJECT" in
-      let owned_obj = env_obj == "" in
-      let tmp_obj = if owned_obj then out_path ++ obj_ext else env_obj in
-      let _ = write_file tmp_ll ir in
-      let st1 = run_shell (shell_quote cc ++ " -Wno-override-module -x ir -O2 -c " ++ shell_quote tmp_ll ++ " -o " ++ shell_quote tmp_obj) in
-      let _ = delete_file tmp_ll in
-      let _ = if st1 != 0 then let _ = if owned_obj then delete_file tmp_obj else true in panic "native IR compilation failed" else () in
-      let link_cmd = shell_quote cc ++ " -O2 -o " ++ shell_quote out_path ++ " " ++ shell_quote tmp_obj ++ " " ++ rt_input ++ extra_flags ++ libs in
-      let st2 = run_shell link_cmd in
-      let _ = if owned_obj then delete_file tmp_obj else true in
-      if st2 != 0 then panic "native link failed" else ()
-    else if has_llc && not (is_msvc cc) && not force_c then
-      let tmp_ll = out_path ++ ".tmp.ll" in
-      let obj_ext = if is_win then ".obj" else ".o" in
-      let env_obj = env_get "CML_OBJECT" in
-      let owned_obj = env_obj == "" in
-      let tmp_obj = if owned_obj then out_path ++ obj_ext else env_obj in
-      let _ = write_file tmp_ll ir in
-      let st1 = run_shell ("llc -O=1 -filetype=obj " ++ shell_quote tmp_ll ++ " -o " ++ shell_quote tmp_obj) in
-      let _ = delete_file tmp_ll in
-      let _ = if st1 != 0 then let _ = if owned_obj then delete_file tmp_obj else true in panic "llc compilation failed" else () in
-      let link_cmd = shell_quote cc ++ " -O2 -o " ++ shell_quote out_path ++ " " ++ shell_quote tmp_obj ++ " " ++ rt_input ++ extra_flags ++ libs in
-      let st2 = run_shell link_cmd in
-      let _ = if owned_obj then delete_file tmp_obj else true in
-      if st2 != 0 then panic "native link failed" else ()
-    else
-      let tmp_c = out_path ++ ".tmp.c" in
-      let _ = write_file tmp_c (cbe.compile_to_c ir) in
-      let cmd =
-        if is_msvc cc then
-          shell_quote cc ++ " /nologo /O2 /Fe:" ++ shell_quote out_path ++ " " ++ shell_quote tmp_c ++ " " ++ rt_input ++ extra_flags ++ libs
-        else
-          shell_quote cc ++ " -O2 -o " ++ shell_quote out_path ++ " " ++ shell_quote tmp_c ++ " " ++ rt_input ++ extra_flags ++ libs
-      in
-      let st = run_shell cmd in
-      let _ = delete_file tmp_c in
-      if st != 0 then panic "native C compilation failed" else ()
+let compile_via_llvm_or_c = func(ir, out_path, obj_only, link_args):
+                                val cc = pick_c_compiler();
+                                val use_clang = str_index_of(cc, "clang") >= 0;
+                                val has_llc = has_tool("llc");
+                                val force_c = env_get("CML_BACKEND") == "c";
+                                val rt_obj = find_runtime_object();
+                                val rt_src = if (rt_obj == ""): find_runtime_c() else: "";
+                                if (rt_obj == "" && not(file_exists(rt_src))):
+                                    panic("compiler error: runtime object/source not found");
+                                val extra_flags = join_flags(link_args);
+                                if (obj_only):
+                                    if (use_clang && not(force_c)):
+                                        val tmp_ll = out_path ++ ".ll";
+                                        write_file(tmp_ll, ir);
+                                        val cmd = shell_quote(cc) ++ " -Wno-override-module -x ir -O2 -c " ++ shell_quote(tmp_ll) ++ " -o " ++ shell_quote(out_path);
+                                        val st = run_shell(cmd);
+                                        delete_file(tmp_ll);
+                                        if (st != 0):
+                                            return panic("native object compilation failed");
+                                        else:
+                                            return ();
+                                    else if (has_llc && not(force_c)):
+                                        val tmp_ll = out_path ++ ".ll";
+                                        write_file(tmp_ll, ir);
+                                        val cmd = "llc -O=1 -filetype=obj " ++ shell_quote(tmp_ll) ++ " -o " ++ shell_quote(out_path);
+                                        val st = run_shell(cmd);
+                                        delete_file(tmp_ll);
+                                        if (st != 0):
+                                            return panic("native object compilation failed");
+                                        else:
+                                            return ();
+                                    else:
+                                        if (cc == ""):
+                                            panic("compiler error: no clang, llc, or C compiler found in PATH");
+                                        val tmp_c = out_path ++ ".c";
+                                        write_file(tmp_c, cbe.compile_to_c(ir));
+                                        val cmd =
+                                            if (is_msvc(cc)):
+                                                shell_quote(cc) ++ " /nologo /O2 /c " ++ shell_quote(tmp_c) ++ " /Fo" ++ shell_quote(out_path);
+                                            else:
+                                                shell_quote(cc) ++ " -O2 -c " ++ shell_quote(tmp_c) ++ " -o " ++ shell_quote(out_path);
+                                        val st = run_shell(cmd);
+                                        delete_file(tmp_c);
+                                        if (st != 0):
+                                            return panic("native object compilation failed");
+                                        else:
+                                            return ();
+                                else:
+                                    if (cc == ""):
+                                        panic("compiler error: no C compiler (clang/gcc/cc/cl) found in PATH");
+                                    val rt_input = if (rt_obj != ""): shell_quote(rt_obj) else: shell_quote(rt_src);
+                                    val libs = default_link_libs(cc);
+                                    if (use_clang && not(is_msvc(cc)) && not(force_c)):
+                                        val tmp_ll = out_path ++ ".tmp.ll";
+                                        val obj_ext = if (is_win): ".obj" else: ".o";
+                                        val env_obj = env_get("CML_OBJECT");
+                                        val owned_obj = env_obj == "";
+                                        val tmp_obj = if (owned_obj): out_path ++ obj_ext else: env_obj;
+                                        write_file(tmp_ll, ir);
+                                        val st1 = run_shell(shell_quote(cc) ++ " -Wno-override-module -x ir -O2 -c " ++ shell_quote(tmp_ll) ++ " -o " ++ shell_quote(tmp_obj));
+                                        delete_file(tmp_ll);
+                                        if (st1 != 0):
+                                            if (owned_obj):
+                                                val _ = delete_file(tmp_obj);
+                                            panic("native IR compilation failed");
+                                        val link_cmd = shell_quote(cc) ++ " -O2 -o " ++ shell_quote(out_path) ++ " " ++ shell_quote(tmp_obj) ++ " " ++ rt_input ++ extra_flags ++ libs;
+                                        val st2 = run_shell(link_cmd);
+                                        if (owned_obj):
+                                            val _ = delete_file(tmp_obj);
+                                        if (st2 != 0):
+                                            return panic("native link failed");
+                                        else:
+                                            return ();
+                                    else if (has_llc && not(is_msvc(cc)) && not(force_c)):
+                                        val tmp_ll = out_path ++ ".tmp.ll";
+                                        val obj_ext = if (is_win): ".obj" else: ".o";
+                                        val env_obj = env_get("CML_OBJECT");
+                                        val owned_obj = env_obj == "";
+                                        val tmp_obj = if (owned_obj): out_path ++ obj_ext else: env_obj;
+                                        write_file(tmp_ll, ir);
+                                        val st1 = run_shell("llc -O=1 -filetype=obj " ++ shell_quote(tmp_ll) ++ " -o " ++ shell_quote(tmp_obj));
+                                        delete_file(tmp_ll);
+                                        if (st1 != 0):
+                                            if (owned_obj):
+                                                val _ = delete_file(tmp_obj);
+                                            panic("llc compilation failed");
+                                        val link_cmd = shell_quote(cc) ++ " -O2 -o " ++ shell_quote(out_path) ++ " " ++ shell_quote(tmp_obj) ++ " " ++ rt_input ++ extra_flags ++ libs;
+                                        val st2 = run_shell(link_cmd);
+                                        if (owned_obj):
+                                            val _ = delete_file(tmp_obj);
+                                        if (st2 != 0):
+                                            return panic("native link failed");
+                                        else:
+                                            return ();
+                                    else:
+                                        val tmp_c = out_path ++ ".tmp.c";
+                                        write_file(tmp_c, cbe.compile_to_c(ir));
+                                        val cmd =
+                                            if (is_msvc(cc)):
+                                                shell_quote(cc) ++ " /nologo /O2 /Fe:" ++ shell_quote(out_path) ++ " " ++ shell_quote(tmp_c) ++ " " ++ rt_input ++ extra_flags ++ libs;
+                                            else:
+                                                shell_quote(cc) ++ " -O2 -o " ++ shell_quote(out_path) ++ " " ++ shell_quote(tmp_c) ++ " " ++ rt_input ++ extra_flags ++ libs;
+                                        val st = run_shell(cmd);
+                                        delete_file(tmp_c);
+                                        if (st != 0):
+                                            return panic("native C compilation failed");
+                                        else:
+                                            return ();
 
-let emit_binary_from_ir ir out_path emit_obj link_args has_c force_optimized =
-  let backend_pref = env_get "CML_BACKEND" in
-  if (not force_optimized) && os == "macos" && arch == "arm64" && not has_c && backend_pref != "c" && backend_pref != "llvm" then
-    let obj = arm.compile ir in
-    if emit_obj then write_file out_path obj
-    else
-      let env_obj = env_get "CML_OBJECT" in
-      let owned_obj = env_obj == "" in
-      let tmp = if owned_obj then out_path ++ ".o" else env_obj in
-      let rt_obj = find_runtime_object () in
-      let _ = write_file tmp obj in
-      let link_cmd =
-        if rt_obj != "" then
-          ("sdk=$(xcrun --sdk macosx --show-sdk-path) && ver=$(xcrun --sdk macosx --show-sdk-version) && " ++
-           "/usr/bin/ld -arch arm64 -platform_version macos 11.0 \"$ver\" -syslibroot \"$sdk\" -o " ++
-           shell_quote out_path ++ " " ++ shell_quote tmp ++ " " ++ shell_quote rt_obj ++
-           join_flags link_args ++ " -lSystem")
-        else
-          let rt_src = find_runtime_c () in
-          let _ = if not (file_exists rt_src) then panic "compiler error: runtime object/source not found" else () in
-          let cc = pick_c_compiler () in
-          let _ = if cc == "" then panic "compiler error: no C compiler found to compile runtime" else () in
-          shell_quote cc ++ " -O2 -o " ++ shell_quote out_path ++ " " ++ shell_quote tmp ++ " " ++ shell_quote rt_src ++ join_flags link_args
-      in
-      let status = run_shell link_cmd in
-      let _ = if owned_obj then delete_file tmp else true in
-      if status != 0 then panic "native link failed" else ()
-  else
-    compile_via_llvm_or_c ir out_path emit_obj link_args
+let emit_binary_from_ir = func(ir, out_path, emit_obj, link_args, has_c, force_optimized):
+                              val backend_pref = env_get("CML_BACKEND");
+                              if (not(force_optimized) && os == "macos" && arch == "arm64" && not(has_c) && backend_pref != "c" && backend_pref != "llvm"):
+                                  val obj = arm.compile(ir);
+                                  if (emit_obj):
+                                      write_file(out_path, obj);
+                                      return ();
+                                  else:
+                                      val env_obj = env_get("CML_OBJECT");
+                                      val owned_obj = env_obj == "";
+                                      val tmp = if (owned_obj): out_path ++ ".o" else: env_obj;
+                                      val rt_obj = find_runtime_object();
+                                      write_file(tmp, obj);
+                                      val link_cmd =
+                                          if (rt_obj != ""):
+                                              ("sdk=$(xcrun --sdk macosx --show-sdk-path) && ver=$(xcrun --sdk macosx --show-sdk-version) && " ++
+                                               "/usr/bin/ld -arch arm64 -platform_version macos 11.0 \"$ver\" -syslibroot \"$sdk\" -o " ++
+                                               shell_quote(out_path) ++ " " ++ shell_quote(tmp) ++ " " ++ shell_quote(rt_obj) ++
+                                               join_flags(link_args) ++ " -lSystem");
+                                          else:
+                                              val rt_src = find_runtime_c();
+                                              if (not(file_exists(rt_src))):
+                                                  panic("compiler error: runtime object/source not found");
+                                              val cc = pick_c_compiler();
+                                              if (cc == ""):
+                                                  panic("compiler error: no C compiler found to compile runtime");
+                                              shell_quote(cc) ++ " -O2 -o " ++ shell_quote(out_path) ++ " " ++ shell_quote(tmp) ++ " " ++ shell_quote(rt_src) ++ join_flags(link_args);
+                                      val status = run_shell(link_cmd);
+                                      if (owned_obj):
+                                          val _ = delete_file(tmp);
+                                      if (status != 0):
+                                          return panic("native link failed");
+                                      else:
+                                          return ();
+                              else:
+                                  return compile_via_llvm_or_c(ir, out_path, emit_obj, link_args);
 
-let build_direct args pkg_roots =
-  let (in_file, out_arg, emit_ll, emit_c, print_last, link_args, has_c) = parse_cli args "" "" false false false [] false in
-  if in_file == "" then panic "compiler error: no input .cml file specified"
-  else
-    let legacy = core.list_any (func a -> a == "--legacy") args in
-    let emit_obj = core.list_any (func a -> a == "--emit-object") args in
-    let out_path =
-      if out_arg == "" then
-        if emit_ll then "a.ll"
-        else if emit_c then "a.c"
-        else if emit_obj then (if is_win then "a.obj" else "a.o")
-        else if is_win then "a.exe"
-        else "a.out"
-      else if is_win && not emit_ll && not emit_c && not emit_obj && not (str_ends_with (str_lower out_arg) ".exe") then
-        out_arg ++ ".exe"
-      else out_arg
-    in
-    if core.list_any (func a -> a == "--check") args then
-      let _ = tc.check_program_stmts (mod.bundle_mode_pkgs (not legacy) in_file (find_stdlib_dir ()) pkg_roots) in ()
-    else
-      let (_, ir) = compile_file_to_llvm_pkgs legacy in_file print_last pkg_roots in
-      if emit_ll then write_file out_path ir
-      else if emit_c then write_file out_path (cbe.compile_to_c ir)
-      else emit_binary_from_ir ir out_path emit_obj link_args has_c false
+let build_direct = func(args, pkg_roots):
+                       val (in_file, out_arg, emit_ll, emit_c, print_last, link_args, has_c) = parse_cli(args, "", "", false, false, false, [], false);
+                       if (in_file == ""):
+                           return panic("compiler error: no input .cml file specified");
+                       else:
+                           val legacy = core.list_any(func(a): return a == "--legacy", args);
+                           val emit_obj = core.list_any(func(a): return a == "--emit-object", args);
+                           val out_path =
+                               if (out_arg == ""):
+                                   if (emit_ll):
+                                       "a.ll";
+                                   else if (emit_c):
+                                       "a.c";
+                                   else if (emit_obj):
+                                       if (is_win): "a.obj" else: "a.o";
+                                   else if (is_win):
+                                       "a.exe";
+                                   else:
+                                       "a.out";
+                               else if (is_win && not(emit_ll) && not(emit_c) && not(emit_obj) && not(str_ends_with(str_lower(out_arg), ".exe"))):
+                                   out_arg ++ ".exe";
+                               else:
+                                   out_arg;
+                           if (core.list_any(func(a): return a == "--check", args)):
+                               tc.check_program_stmts(mod.bundle_mode_pkgs(not(legacy), in_file, find_stdlib_dir(), pkg_roots));
+                               return ();
+                           else:
+                               val (_, ir) = compile_file_to_llvm_pkgs(legacy, in_file, print_last, pkg_roots);
+                               if (emit_ll):
+                                   write_file(out_path, ir);
+                                   return ();
+                               else if (emit_c):
+                                   write_file(out_path, cbe.compile_to_c(ir));
+                                   return ();
+                               else:
+                                   return emit_binary_from_ir(ir, out_path, emit_obj, link_args, has_c, false);
 
-let exe_name_for base =
-  if is_win && not (str_ends_with (str_lower base) ".exe") then base ++ ".exe"
-  else base
+let exe_name_for = func(base):
+                       if (is_win && not(str_ends_with(str_lower(base), ".exe"))):
+                           return base ++ ".exe";
+                       else:
+                           return base;
 
-let self_host_build update_seed =
-  let _ = pkg.mkdir_p "build/native" in
-  let (_, ir) = compile_file_to_llvm_pkgs true "main.cml" false [] in
-  let _ =
-    if update_seed then
-      let _ = write_file "runtime/cml_seed.c" (cbe.compile_to_c ir) in
-      println "Updated runtime/cml_seed.c"
-    else ()
-  in
-  let target = exe_name_for "build/native/cml" in
-  let tmp_out = exe_name_for "build/native/cml.next" in
-  let _ = emit_binary_from_ir ir tmp_out false [] false true in
-  let _ =
-    if is_win then
-      let _ = println ("Built native compiler at " ++ tmp_out ++ " (replace " ++ target ++ " when not in use)") in ()
-    else
-      let _ = rename_file tmp_out target in
-      println ("Built self-hosted compiler -> " ++ target)
-  in
-  ()
+let self_host_build = func(update_seed):
+                          pkg.mkdir_p("build/native");
+                          val (_, ir) = compile_file_to_llvm_pkgs(false, "main.cml", false, []);
+                          if (update_seed):
+                              write_file("runtime/cml_seed.c", cbe.compile_to_c(ir));
+                              println("Updated runtime/cml_seed.c");
+                          val target = exe_name_for("build/native/cml");
+                          val tmp_out = exe_name_for("build/native/cml.next");
+                          emit_binary_from_ir(ir, tmp_out, false, [], false, true);
+                          if (is_win):
+                              println("Built native compiler at " ++ tmp_out ++ " (replace " ++ target ++ " when not in use)");
+                              return ();
+                          else:
+                              rename_file(tmp_out, target);
+                              println("Built self-hosted compiler -> " ++ target);
+                              return ();
 
-let run_capture cmd stdin_opt =
-  let _ = pkg.mkdir_p "build/.tmp_test" in
-  let out_f = "build/.tmp_test/stdout.txt" in
-  let full_cmd =
-    match stdin_opt with
-    | Some txt ->
-        let in_f = "build/.tmp_test/stdin.txt" in
-        let _ = write_file in_f txt in
-        cmd ++ " < " ++ shell_quote in_f ++ " > " ++ shell_quote out_f
-    | None ->
-        cmd ++ " > " ++ shell_quote out_f
-  in
-  let rc = run_shell full_cmd in
-  let out = if file_exists out_f then read_file out_f else "" in
-  (rc, str_trim out)
+let run_capture = func(cmd, stdin_opt):
+                      pkg.mkdir_p("build/.tmp_test");
+                      val out_f = "build/.tmp_test/stdout.txt";
+                      val full_cmd =
+                          match (stdin_opt) with:
+                          | Some(txt) ->
+                              val in_f = "build/.tmp_test/stdin.txt";
+                              write_file(in_f, txt);
+                              cmd ++ " < " ++ shell_quote(in_f) ++ " > " ++ shell_quote(out_f);
+                          | None ->
+                              cmd ++ " > " ++ shell_quote(out_f);
+                      val rc = run_shell(full_cmd);
+                      val out = if (file_exists(out_f)): read_file(out_f) else: "";
+                      return (rc, str_trim(out));
 
-let run_compiled_case label legacy src_file args_list stdin_opt expect_out expect_nonzero =
-  let _ = pkg.mkdir_p "build/.tmp_test" in
-  let bin = exe_name_for ("build/.tmp_test/" ++ label) in
-  let (_, ir) = compile_file_to_llvm_pkgs legacy src_file false [] in
-  let _ = emit_binary_from_ir ir bin false [] false false in
-  let cmd = shell_quote bin ++ join_quoted_args args_list in
-  let (rc, out) = run_capture cmd stdin_opt in
-  let _ = delete_file bin in
-  if expect_nonzero then
-    if rc == 0 then panic ("test failed [" ++ label ++ "]: expected non-zero exit")
-    else println ("  [PASS] " ++ label)
-  else if rc != 0 then
-    panic ("test failed [" ++ label ++ "]: exited with code " ++ to_string rc ++ "\noutput: " ++ out)
-  else
-    match expect_out with
-    | None -> println ("  [PASS] " ++ label)
-    | Some exp ->
-        if out != str_trim exp then
-          panic ("test failed [" ++ label ++ "]: expected '" ++ str_trim exp ++ "', got '" ++ out ++ "'")
-        else println ("  [PASS] " ++ label)
+let run_compiled_case = func(label, legacy, src_file, args_list, stdin_opt, expect_out, expect_nonzero):
+                            pkg.mkdir_p("build/.tmp_test");
+                            val bin = exe_name_for("build/.tmp_test/" ++ label);
+                            val (_, ir) = compile_file_to_llvm_pkgs(legacy, src_file, false, []);
+                            emit_binary_from_ir(ir, bin, false, [], false, false);
+                            val cmd = shell_quote(bin) ++ join_quoted_args(args_list);
+                            val (rc, out) = run_capture(cmd, stdin_opt);
+                            delete_file(bin);
+                            if (expect_nonzero):
+                                if (rc == 0):
+                                    return panic("test failed [" ++ label ++ "]: expected non-zero exit");
+                                else:
+                                    println("  [PASS] " ++ label);
+                                    return ();
+                            else if (rc != 0):
+                                return panic("test failed [" ++ label ++ "]: exited with code " ++ to_string(rc) ++ "\noutput: " ++ out);
+                            else:
+                                match (expect_out) with:
+                                | None ->
+                                    println("  [PASS] " ++ label);
+                                    return ();
+                                | Some(exp) ->
+                                    if (out != str_trim(exp)):
+                                        return panic("test failed [" ++ label ++ "]: expected '" ++ str_trim(exp) ++ "', got '" ++ out ++ "'");
+                                    else:
+                                        println("  [PASS] " ++ label);
+                                        return ();
 
-let run_compiler_self_tests _ =
-  let _ = println "Running CommonML self-hosted compiler & language test suite..." in
-  let _ = pkg.mkdir_p "build/.tmp_test" in
-  -- 1. Self-check & LLVM IR / C99 emission
-  let (_, self_ir) = compile_file_to_llvm_pkgs true "main.cml" false [] in
-  let _ =
-    if str_index_of self_ir "define i32 @main(" < 0 then
-      panic "test failed [selfhost_llvm]: missing @main in compiler LLVM IR"
-    else println "  [PASS] selfhost_llvm (main.cml -> LLVM IR)"
-  in
-  let (_, add_ir) = compile_file_to_llvm_pkgs false "examples/add.cml" false [] in
-  let _ =
-    if str_index_of add_ir "@cml_rt_init" < 0 || str_index_of add_ir "define i32 @main(" < 0 then
-      panic "test failed [emit_llvm]: missing declarations in examples/add.cml IR"
-    else println "  [PASS] emit_llvm (examples/add.cml)"
-  in
-  let add_c = cbe.compile_to_c add_ir in
-  let _ =
-    if str_index_of add_c "cml_rt_init" < 0 then
-      panic "test failed [emit_c]: missing cml_rt_init in C99 output"
-    else println "  [PASS] emit_c (examples/add.cml)"
-  in
-  -- 2. Examples suite
-  let _ = run_compiled_case "example_add" false "examples/add.cml" [] None (Some "5") false in
-  let _ = run_compiled_case "example_arguments" false "examples/arguments.cml" ["12", "10", "8"] None (Some "Result:14") false in
-  let _ = run_compiled_case "example_factorial" false "examples/factorial.cml" [] (Some "5\n") (Some "5! = 120") false in
-  let _ = run_compiled_case "example_divide_ok" false "examples/divide.cml" ["10", "2"] None None false in
-  let _ = run_compiled_case "example_divide_zero" false "examples/divide.cml" ["10", "0"] None None true in
-  let _ = run_compiled_case "example_io_defer" false "examples/io_defer.cml" ["build/.tmp_test/io_out.txt", "examples"] None (Some "read=hello from commonml\nentry_nonempty=true") false in
-  -- 3. Language & stdlib suite
-  let _ = run_compiled_case "test_core_language" false "tests/test_core_language.cml" [] None (Some "a1=12,a2=12,s=55,f=13,p=42") false in
-  let _ = run_compiled_case "test_stdlib" true "tests/test_stdlib.cml" [] None (Some "CommonML:2:true:3:99:6") false in
-  -- 4. Negative typecheck test
-  let self_bin = find_self_compiler () in
-  let neg_cmd = shell_quote self_bin ++ " --check tests/test_typecheck_err.cml" ++ (if is_win then " 2>nul" else " 2>/dev/null") in
-  let neg_rc = run_shell neg_cmd in
-  let _ =
-    if neg_rc == 0 then panic "test failed [test_typecheck_err]: expected typecheck failure"
-    else println "  [PASS] test_typecheck_err"
-  in
-  println "All 12 tests passed."
+let run_compiler_self_tests = func():
+                                  println("Running CommonML self-hosted compiler & language test suite...");
+                                  pkg.mkdir_p("build/.tmp_test");
+                                  val (_, self_ir) = compile_file_to_llvm_pkgs(false, "main.cml", false, []);
+                                  if (str_index_of(self_ir, "define i32 @main(") < 0):
+                                      panic("test failed [selfhost_llvm]: missing @main in compiler LLVM IR");
+                                  else:
+                                      println("  [PASS] selfhost_llvm (main.cml -> LLVM IR)");
+                                  val (_, add_ir) = compile_file_to_llvm_pkgs(false, "examples/add.cml", false, []);
+                                  if (str_index_of(add_ir, "@cml_rt_init") < 0 || str_index_of(add_ir, "define i32 @main(") < 0):
+                                      panic("test failed [emit_llvm]: missing declarations in examples/add.cml IR");
+                                  else:
+                                      println("  [PASS] emit_llvm (examples/add.cml)");
+                                  val add_c = cbe.compile_to_c(add_ir);
+                                  if (str_index_of(add_c, "cml_rt_init") < 0):
+                                      panic("test failed [emit_c]: missing cml_rt_init in C99 output");
+                                  else:
+                                      println("  [PASS] emit_c (examples/add.cml)");
+                                  run_compiled_case("example_add", false, "examples/add.cml", [], None, Some("5"), false);
+                                  run_compiled_case("example_arguments", false, "examples/arguments.cml", ["12", "10", "8"], None, Some("Result:14"), false);
+                                  run_compiled_case("example_factorial", false, "examples/factorial.cml", [], Some("5\n"), Some("5! = 120"), false);
+                                  run_compiled_case("example_divide_ok", false, "examples/divide.cml", ["10", "2"], None, None, false);
+                                  run_compiled_case("example_divide_zero", false, "examples/divide.cml", ["10", "0"], None, None, true);
+                                  run_compiled_case("example_io_defer", false, "examples/io_defer.cml", ["build/.tmp_test/io_out.txt", "examples"], None, Some("read=hello from commonml\nentry_nonempty=true"), false);
+                                  run_compiled_case("test_core_language", false, "tests/test_core_language.cml", [], None, Some("a1=12,a2=12,s=55,f=13,g=3+2,p=42"), false);
+                                  run_compiled_case("test_stdlib", false, "tests/test_stdlib.cml", [], None, Some("CommonML:2:true:3:99:6"), false);
+                                  val self_bin = find_self_compiler();
+                                  val neg_cmd = shell_quote(self_bin) ++ " --check tests/test_typecheck_err.cml" ++ (if (is_win): " 2>nul" else: " 2>/dev/null");
+                                  val neg_rc = run_shell(neg_cmd);
+                                  if (neg_rc == 0):
+                                      panic("test failed [test_typecheck_err]: expected typecheck failure");
+                                  else:
+                                      println("  [PASS] test_typecheck_err");
+                                  println("All 12 tests passed.");
+                                  return ();
 
-let run_project_tests _ =
-  let pkg_roots = pkg.pkg_roots_for "." in
-  let m = pkg.load_manifest "build.cml" in
-  let legacy = match m with | Manifest _ _ _ _ lg _ _ -> lg in
-  if not (is_dir "tests") then
-    println "No tests directory found."
-  else
-    let entries = list_dir "tests" in
-    let _ = pkg.mkdir_p "build/.tmp_test" in
-    let rec run_all xs passed failed =
-      match xs with
-      | [] ->
-          let _ = println (to_string passed ++ " passed, " ++ to_string failed ++ " failed") in
-          if failed > 0 then exit_with 1 else ()
-      | f :: rest ->
-          if not (str_ends_with f ".cml") then run_all rest passed failed
-          else
-            let tpath = "tests/" ++ f in
-            let bin = exe_name_for ("build/.tmp_test/" ++ f ++ ".bin") in
-            let (_, ir) = compile_file_to_llvm_pkgs legacy tpath false pkg_roots in
-            let _ = emit_binary_from_ir ir bin false [] false false in
-            let rc = run_shell (shell_quote bin) in
-            let _ = delete_file bin in
-            if rc == 0 then
-              let _ = println ("[PASS] " ++ f) in
-              run_all rest (passed + 1) failed
-            else
-              let _ = println ("[FAIL] " ++ f ++ " (exit " ++ to_string rc ++ ")") in
-              run_all rest passed (failed + 1)
-    in
-    run_all entries 0 0
+let run_project_tests = func():
+                            val pkg_roots = pkg.pkg_roots_for(".");
+                            val m = pkg.load_manifest("build.cml");
+                            val legacy = match (m) with: | Manifest(_, _, _, _, lg, _, _) -> lg;
+                            if (not(is_dir("tests"))):
+                                println("No tests directory found.");
+                                return ();
+                            else:
+                                val entries = list_dir("tests");
+                                pkg.mkdir_p("build/.tmp_test");
+                                let run_all = func(xs, passed, failed):
+                                                  match (xs) with:
+                                                  | [] ->
+                                                      println(to_string(passed) ++ " passed, " ++ to_string(failed) ++ " failed");
+                                                      if (failed > 0):
+                                                          exit_with(1);
+                                                      return ();
+                                                  | f :: rest ->
+                                                      if (not(str_ends_with(f, ".cml"))):
+                                                          return run_all(rest, passed, failed);
+                                                      else:
+                                                          val tpath = "tests/" ++ f;
+                                                          val bin = exe_name_for("build/.tmp_test/" ++ f ++ ".bin");
+                                                          val (_, ir) = compile_file_to_llvm_pkgs(legacy, tpath, false, pkg_roots);
+                                                          emit_binary_from_ir(ir, bin, false, [], false, false);
+                                                          val rc = run_shell(shell_quote(bin));
+                                                          delete_file(bin);
+                                                          if (rc == 0):
+                                                              println("[PASS] " ++ f);
+                                                              return run_all(rest, passed + 1, failed);
+                                                          else:
+                                                              println("[FAIL] " ++ f ++ " (exit " ++ to_string(rc) ++ ")");
+                                                              return run_all(rest, passed, failed + 1);
+                                return run_all(entries, 0, 0);
 
-let cmd_build rest =
-  let has_file = core.list_any (func a -> str_ends_with a ".cml") rest in
-  if has_file then build_direct rest []
-  else if not (file_exists "build.cml") then
-    panic "build error: no input .cml file and no build.cml in current directory"
-  else
-    let m = pkg.load_manifest "build.cml" in
-    let resolved = pkg.resolve_dependencies "." in
-    let _ = pkg.write_lockfile "." resolved in
-    let pkg_roots = core.list_map (func item -> match item with | (dn, dir, _) -> (dn, dir)) resolved in
-    match m with
-    | Manifest name ver kind entry legacy output _ ->
-        if kind == "compiler" then
-          self_host_build false
-        else
-          let out_base = if output != "" then output else ("build/" ++ name) in
-          let out_path = exe_name_for out_base in
-          let out_dir = pkg.dirname_path out_path in
-          let _ = if out_dir != "" && out_dir != "." then pkg.mkdir_p out_dir else () in
-          let (_, ir) = compile_file_to_llvm_pkgs legacy entry false pkg_roots in
-          let _ = emit_binary_from_ir ir out_path false [] false false in
-          println ("Built " ++ kind ++ " '" ++ name ++ "' v" ++ ver ++ " -> " ++ out_path)
+let cmd_build = func(rest):
+                    val has_file = core.list_any(func(a): return str_ends_with(a, ".cml"), rest);
+                    if (has_file):
+                        return build_direct(rest, []);
+                    else if (not(file_exists("build.cml"))):
+                        return panic("build error: no input .cml file and no build.cml in current directory");
+                    else:
+                        val m = pkg.load_manifest("build.cml");
+                        val resolved = pkg.resolve_dependencies(".");
+                        pkg.write_lockfile(".", resolved);
+                        let dep_pair = func(item): match (item) with: | (dn, dir, _) -> return (dn, dir);
+                        val pkg_roots = core.list_map(dep_pair, resolved);
+                        match (m) with:
+                        | Manifest(name, ver, kind, entry, legacy, output, _) ->
+                            if (kind == "compiler"):
+                                return self_host_build(false);
+                            else:
+                                val out_base = if (output != ""): output else: "build/" ++ name;
+                                val out_path = exe_name_for(out_base);
+                                val out_dir = pkg.dirname_path(out_path);
+                                if (out_dir != "" && out_dir != "."):
+                                    pkg.mkdir_p(out_dir);
+                                val (_, ir) = compile_file_to_llvm_pkgs(legacy, entry, false, pkg_roots);
+                                emit_binary_from_ir(ir, out_path, false, [], false, false);
+                                println("Built " ++ kind ++ " '" ++ name ++ "' v" ++ ver ++ " -> " ++ out_path);
+                                return ();
 
-let rec split_run_args xs before =
-  match xs with
-  | [] -> (list_rev before, [])
-  | a :: rest ->
-      if a == "--" then (list_rev before, rest)
-      else split_run_args rest (a :: before)
+let split_run_args = func(xs, before):
+                         match (xs) with:
+                         | [] -> return (list_rev(before), []);
+                         | a :: rest ->
+                             if (a == "--"):
+                                 return (list_rev(before), rest);
+                             else:
+                                 return split_run_args(rest, a :: before);
 
-let cmd_run rest =
-  let (head_args, prog_args) = split_run_args rest [] in
-  let legacy_flag = core.list_any (func a -> a == "--legacy") head_args in
-  let cml_files = core.list_filter (func a -> str_ends_with a ".cml") head_args in
-  let _ = pkg.mkdir_p "build/.tmp_run" in
-  let tmp_exe = exe_name_for "build/.tmp_run/app" in
-  let rc =
-    if not (is_empty cml_files) then
-      let src_file = head cml_files in
-      let pkg_roots = pkg.pkg_roots_for "." in
-      let (_, ir) = compile_file_to_llvm_pkgs legacy_flag src_file false pkg_roots in
-      let _ = emit_binary_from_ir ir tmp_exe false [] false false in
-      run_shell (shell_quote tmp_exe ++ join_quoted_args prog_args)
-    else if file_exists "build.cml" then
-      let m = pkg.load_manifest "build.cml" in
-      let pkg_roots = pkg.pkg_roots_for "." in
-      match m with
-      | Manifest name _ kind entry legacy _ _ ->
-          if kind == "lib" then panic ("error: package '" ++ name ++ "' is a library; use 'cml test'")
-          else
-            let (_, ir) = compile_file_to_llvm_pkgs (legacy || legacy_flag) entry false pkg_roots in
-            let _ = emit_binary_from_ir ir tmp_exe false [] false false in
-            run_shell (shell_quote tmp_exe ++ join_quoted_args prog_args)
-    else
-      panic "run error: specify a .cml file or run inside a project with build.cml"
-  in
-  let _ = delete_file tmp_exe in
-  if rc != 0 then exit_with rc else ()
+let cmd_run = func(rest):
+                  val (head_args, prog_args) = split_run_args(rest, []);
+                  val legacy_flag = core.list_any(func(a): return a == "--legacy", head_args);
+                  val cml_files = core.list_filter(func(a): return str_ends_with(a, ".cml"), head_args);
+                  pkg.mkdir_p("build/.tmp_run");
+                  val tmp_exe = exe_name_for("build/.tmp_run/app");
+                  val rc =
+                      if (not(is_empty(cml_files))):
+                          val src_file = head(cml_files);
+                          val pkg_roots = pkg.pkg_roots_for(".");
+                          val (_, ir) = compile_file_to_llvm_pkgs(legacy_flag, src_file, false, pkg_roots);
+                          emit_binary_from_ir(ir, tmp_exe, false, [], false, false);
+                          run_shell(shell_quote(tmp_exe) ++ join_quoted_args(prog_args));
+                      else if (file_exists("build.cml")):
+                          val m = pkg.load_manifest("build.cml");
+                          val pkg_roots = pkg.pkg_roots_for(".");
+                          match (m) with:
+                          | Manifest(name, _, kind, entry, legacy, _, _) ->
+                              if (kind == "lib"):
+                                  panic("error: package '" ++ name ++ "' is a library; use 'cml test'");
+                              else:
+                                  val (_, ir) = compile_file_to_llvm_pkgs(legacy || legacy_flag, entry, false, pkg_roots);
+                                  emit_binary_from_ir(ir, tmp_exe, false, [], false, false);
+                                  run_shell(shell_quote(tmp_exe) ++ join_quoted_args(prog_args));
+                      else:
+                          panic("run error: specify a .cml file or run inside a project with build.cml");
+                  delete_file(tmp_exe);
+                  if (rc != 0):
+                      exit_with(rc);
+                  return ();
 
-let cmd_check rest =
-  let legacy_flag = core.list_any (func a -> a == "--legacy") rest in
-  let cml_files = core.list_filter (func a -> str_ends_with a ".cml") rest in
-  let pkg_roots = pkg.pkg_roots_for "." in
-  if not (is_empty cml_files) then
-    let _ = tc.check_program_stmts (mod.bundle_mode_pkgs (not legacy_flag) (head cml_files) (find_stdlib_dir ()) pkg_roots) in ()
-  else if file_exists "build.cml" then
-    let m = pkg.load_manifest "build.cml" in
-    match m with
-    | Manifest _ _ _ entry legacy _ _ ->
-        let _ = tc.check_program_stmts (mod.bundle_mode_pkgs (not (legacy || legacy_flag)) entry (find_stdlib_dir ()) pkg_roots) in ()
-  else
-    panic "check error: specify a .cml file or run inside a project with build.cml"
+let cmd_check = func(rest):
+                    val legacy_flag = core.list_any(func(a): return a == "--legacy", rest);
+                    val cml_files = core.list_filter(func(a): return str_ends_with(a, ".cml"), rest);
+                    val pkg_roots = pkg.pkg_roots_for(".");
+                    if (not(is_empty(cml_files))):
+                        tc.check_program_stmts(mod.bundle_mode_pkgs(not(legacy_flag), head(cml_files), find_stdlib_dir(), pkg_roots));
+                        return ();
+                    else if (file_exists("build.cml")):
+                        val m = pkg.load_manifest("build.cml");
+                        match (m) with:
+                        | Manifest(_, _, _, entry, legacy, _, _) ->
+                            tc.check_program_stmts(mod.bundle_mode_pkgs(not(legacy || legacy_flag), entry, find_stdlib_dir(), pkg_roots));
+                            return ();
+                    else:
+                        return panic("check error: specify a .cml file or run inside a project with build.cml");
 
-let cmd_add_dispatch rest =
-  match rest with
-  | dep_name :: "--path" :: dep_path :: [] -> pkg.cmd_add "." dep_name dep_path
-  | dep_name :: "--git" :: git_url :: [] -> pkg.cmd_add "." dep_name ("git:" ++ git_url)
-  | _ -> panic "usage: cml add <name> --path <dir> | --git <url>"
+let cmd_add_dispatch = func(rest):
+                           match (rest) with:
+                           | dep_name :: "--path" :: dep_path :: [] -> return pkg.cmd_add(".", dep_name, dep_path);
+                           | dep_name :: "--git" :: git_url :: [] -> return pkg.cmd_add(".", dep_name, "git:" ++ git_url);
+                           | _ -> return panic("usage: cml add <name> --path <dir> | --git <url>");
 
-let cmd_new_dispatch rest =
-  match rest with
-  | dir :: [] -> pkg.cmd_new "console" dir
-  | a :: b :: [] ->
-      if a == "lib" || a == "console" || a == "web" then pkg.cmd_new a b
-      else if b == "--lib" then pkg.cmd_new "lib" a
-      else if b == "--web" then pkg.cmd_new "web" a
-      else if b == "--console" || b == "--bin" then pkg.cmd_new "console" a
-      else panic "usage: cml new <name> [--lib|--web|--console]"
-  | _ -> panic "usage: cml new <name> [--lib|--web|--console]"
+let cmd_new_dispatch = func(rest):
+                           match (rest) with:
+                           | dir :: [] -> return pkg.cmd_new("console", dir);
+                           | a :: b :: [] ->
+                               if (a == "lib" || a == "console" || a == "web"):
+                                   return pkg.cmd_new(a, b);
+                               else if (b == "--lib"):
+                                   return pkg.cmd_new("lib", a);
+                               else if (b == "--web"):
+                                   return pkg.cmd_new("web", a);
+                               else if (b == "--console" || b == "--bin"):
+                                   return pkg.cmd_new("console", a);
+                               else:
+                                   return panic("usage: cml new <name> [--lib|--web|--console]");
+                           | _ -> return panic("usage: cml new <name> [--lib|--web|--console]");
 
-let cmd_init_dispatch rest =
-  match rest with
-  | [] -> pkg.cmd_init "." "console"
-  | a :: [] ->
-      if a == "--lib" || a == "lib" then pkg.cmd_init "." "lib"
-      else if a == "--web" || a == "web" then pkg.cmd_init "." "web"
-      else if a == "--console" || a == "--bin" || a == "console" then pkg.cmd_init "." "console"
-      else panic "usage: cml init [--lib|--web|--console]"
-  | _ -> panic "usage: cml init [--lib|--web|--console]"
+let cmd_init_dispatch = func(rest):
+                            match (rest) with:
+                            | [] -> return pkg.cmd_init(".", "console");
+                            | a :: [] ->
+                                if (a == "--lib" || a == "lib"):
+                                    return pkg.cmd_init(".", "lib");
+                                else if (a == "--web" || a == "web"):
+                                    return pkg.cmd_init(".", "web");
+                                else if (a == "--console" || a == "--bin" || a == "console"):
+                                    return pkg.cmd_init(".", "console");
+                                else:
+                                    return panic("usage: cml init [--lib|--web|--console]");
+                            | _ -> return panic("usage: cml init [--lib|--web|--console]");
 
-let args = cli_args ()
-let _ =
-  if is_empty args then
-    print_usage ()
-  else
-    let sub = head args in
-    let rest = tail args in
-    if sub == "--help" || sub == "-h" || sub == "help" then print_usage ()
-    else if sub == "--version" || sub == "-v" then println "CommonML 0.2.0"
-    else if sub == "build" then cmd_build rest
-    else if sub == "run" then cmd_run rest
-    else if sub == "check" then cmd_check rest
-    else if sub == "test" then
-      if file_exists "build.cml" then
-        match pkg.load_manifest "build.cml" with
-        | Manifest _ _ kind _ _ _ _ ->
-            if kind == "compiler" then run_compiler_self_tests ()
-            else run_project_tests ()
-      else run_project_tests ()
-    else if sub == "new" then cmd_new_dispatch rest
-    else if sub == "init" then cmd_init_dispatch rest
-    else if sub == "add" then cmd_add_dispatch rest
-    else if sub == "install" then pkg.cmd_install "."
-    else if sub == "pkg" then
-      match rest with
-      | "list" :: [] -> pkg.cmd_list "."
-      | _ -> panic "usage: cml pkg list"
-    else if sub == "self-host" then
-      let update_seed = core.list_any (func a -> a == "--update-seed") rest in
-      self_host_build update_seed
-    else
-      build_direct args []
+let main:Unit = func() -> Unit:
+                    val args = cli_args();
+                    if (is_empty(args)):
+                        print_usage();
+                    else:
+                        val sub = head(args);
+                        val rest = tail(args);
+                        if (sub == "--help" || sub == "-h" || sub == "help"):
+                            print_usage();
+                        else if (sub == "--version" || sub == "-v"):
+                            println("CommonML 0.2.0");
+                        else if (sub == "build"):
+                            cmd_build(rest);
+                        else if (sub == "run"):
+                            cmd_run(rest);
+                        else if (sub == "check"):
+                            cmd_check(rest);
+                        else if (sub == "test"):
+                            if (file_exists("build.cml")):
+                                match (pkg.load_manifest("build.cml")) with:
+                                | Manifest(_, _, kind, _, _, _, _) ->
+                                    if (kind == "compiler"):
+                                        run_compiler_self_tests();
+                                    else:
+                                        run_project_tests();
+                            else:
+                                run_project_tests();
+                        else if (sub == "new"):
+                            cmd_new_dispatch(rest);
+                        else if (sub == "init"):
+                            cmd_init_dispatch(rest);
+                        else if (sub == "add"):
+                            cmd_add_dispatch(rest);
+                        else if (sub == "install"):
+                            pkg.cmd_install(".");
+                        else if (sub == "pkg"):
+                            match (rest) with:
+                            | "list" :: [] -> pkg.cmd_list(".");
+                            | _ -> panic("usage: cml pkg list");
+                        else if (sub == "self-host"):
+                            val update_seed = core.list_any(func(a): return a == "--update-seed", rest);
+                            self_host_build(update_seed);
+                        else:
+                            build_direct(args, []);
+                    return ();

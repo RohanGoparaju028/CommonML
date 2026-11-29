@@ -1,16 +1,22 @@
-type Shape = Circle f64 | Rect i32 i32;
+let Shape = type:
+              Circle(f64)
+              Rect(i32, i32)
 
 let area_approx = func(s:Shape) -> int:
-                      match s with
-                      | Circle r -> return int_of_float(r *. r *. 3.0)
-                      | Rect w h -> return w * h;
+                      match (s) with:
+                      | Circle(r) -> return int_of_float(r *. r *. 3.0)
+                      | Rect(w, h) -> return w * h;
+
+let count_generic = func(xs:T[]) -> int:
+                        var n = 0;
+                        foreach (x in xs):
+                            n = n + 1;
+                        return n;
 
 let sum_to = func(n:i32) -> i32:
                  var total = 0;
-                 var i = 1;
-                 while (i <= n):
+                 for (var i = 1; i <= n; i = i + 1):
                      total = total + i;
-                     i = i + 1;
                  return total;
 
 let fib = func(n:i32) -> i32:
@@ -20,13 +26,16 @@ let fib = func(n:i32) -> i32:
                   return fib(n - 1) + fib(n - 2);
 
 let main:Unit = func() -> Unit:
-                    val c = Circle 2.0;
-                    val r = Rect 3 4;
+                    val c = Circle(2.0);
+                    val r = Rect(3, 4);
                     val a1 = area_approx(c);
                     val a2 = area_approx(r);
                     val s = sum_to(10);
                     val f = fib(7);
-                    val p = new 42;
-                    defer close p;
+                    val fixed: i32[3] = [10, 20, 30];
+                    val g1 = count_generic(fixed);
+                    val g2 = count_generic(["a", "b"]);
+                    val p = new(42);
+                    defer p.close();
                     val d = *p;
-                    print($"a1={a1},a2={a2},s={s},f={f},p={d}");
+                    print($"a1={a1},a2={a2},s={s},f={f},g={g1}+{g2},p={d}");

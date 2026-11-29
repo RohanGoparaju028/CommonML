@@ -96,15 +96,15 @@ else
     export CML_BACKEND=c
 fi
 
-if "$seed" --check --legacy seed.cml >/dev/null 2>&1 && ! "$seed" --check --legacy main.cml >/dev/null 2>&1; then
-    "$seed" --legacy --emit-llvm -o "$work/bridge.ll" seed.cml
+if "$seed" --check seed.cml >/dev/null 2>&1 && ! "$seed" --check main.cml >/dev/null 2>&1; then
+    "$seed" --emit-llvm -o "$work/bridge.ll" seed.cml
     compile_ir_to_obj "$work/bridge.ll" "$work/bridge.o"
     link_obj "$work/bridge.o" "$work/bridge"
     "$work/bridge" main.cml "$work/compiler.ll"
     compile_ir_to_obj "$work/compiler.ll" "$work/compiler.o"
     link_obj "$work/compiler.o" "$work/compiler"
 else
-    "$seed" --legacy -o "$work/compiler" main.cml
+    "$seed" -o "$work/compiler" main.cml
 fi
 
 "$work/compiler" -o "$work/add" examples/add.cml

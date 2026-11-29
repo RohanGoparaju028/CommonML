@@ -1,1192 +1,1527 @@
 -- Stage 2 CommonML Parser written in CommonML
-let core = import "std/core"
-let lex = import "lexer.cml"
+let core = import "std/core";
+let lex = import "lexer.cml";
 
-type PState = PS (List BToken) Int Int Bool Int Bool TokKind
+let PState = type:
+                 PS((List BToken), Int, Int, Bool, Int, Bool, TokKind)
 
-let ps_peek st offset =
-  match st with
-  | PS cur _ _ _ _ _ _ ->
-      let rec drop k xs =
-        if k <= 0 || is_empty (tail xs) then head xs
-        else drop (k - 1) (tail xs)
-      in
-      drop offset cur
+let ps_peek = func(st, offset):
+                  match (st) with:
+                  | PS(cur, _, _, _, _, _, _) ->
+                      let drop = func(k, xs):
+                                     if (k <= 0 || is_empty(tail(xs))):
+                                         return head(xs);
+                                     else:
+                                         return drop(k - 1, tail(xs));
+                      return drop(offset, cur);
 
-let ps_kind st =
-  match ps_peek st 0 with
-  | BTok k _ _ _ _ _ -> k
+let ps_kind = func(st):
+                  match (ps_peek(st, 0)) with:
+                  | BTok(k, _, _, _, _, _) -> return k;
 
-let ps_col st =
-  match ps_peek st 0 with
-  | BTok _ _ _ _ _ c -> c
+let ps_col = func(st):
+                 match (ps_peek(st, 0)) with:
+                 | BTok(_, _, _, _, _, c) -> return c;
 
-let ps_lexeme st =
-  match ps_peek st 0 with
-  | BTok _ s _ _ _ _ -> s
+let ps_lexeme = func(st):
+                    match (ps_peek(st, 0)) with:
+                    | BTok(_, s, _, _, _, _) -> return s;
 
-let ps_adv st =
-  match st with
-  | PS cur top_col delim sp md strict prev ->
-      if is_empty (tail cur) then st
-      else PS (tail cur) top_col delim sp md strict (ps_kind st)
+let ps_adv = func(st):
+                 match (st) with:
+                 | PS(cur, top_col, delim, sp, md, strict, prev) ->
+                     if (is_empty(tail(cur))):
+                         return st;
+                     else:
+                         return PS(tail(cur), top_col, delim, sp, md, strict, ps_kind(st));
 
-let ps_expect kind msg st =
-  if ps_kind st == kind then (ps_peek st 0, ps_adv st)
-  else panic ("stage2 parse error: " ++ msg ++ " (got '" ++ ps_lexeme st ++ "')")
+let ps_expect = func(kind, msg, st):
+                    if (ps_kind(st) == kind):
+                        return (ps_peek(st, 0), ps_adv(st));
+                    else:
+                        return panic("stage2 parse error: " ++ msg ++ " (got '" ++ ps_lexeme(st) ++ "')");
 
-let ps_strict st = match st with | PS _ _ _ _ _ strict _ -> strict
+let ps_strict = func(st):
+                    match (st) with:
+                    | PS(_, _, _, _, _, strict, _) -> return strict;
 
-let finish_statement st =
-  match st with
-  | PS _ _ _ _ _ strict prev ->
-      if not strict || prev == TKDedent then st
-      else
-        let (_, next) = ps_expect TKSemi "expected ';' at the end of the statement" st in
-        next
+let finish_statement = func(st):
+                           match (st) with:
+                           | PS(_, _, _, _, _, strict, prev) ->
+                               if (not(strict) || prev == TKDedent):
+                                   return st;
+                               else:
+                                   val (_, next) = ps_expect(TKSemi, "expected ';' at the end of the statement", st);
+                                   return next;
 
-let ps_set_top col st =
-  match st with
-  | PS cur _ delim sp md strict prev -> PS cur col delim sp md strict prev
+let ps_set_top = func(col, st):
+                     match (st) with:
+                     | PS(cur, _, delim, sp, md, strict, prev) -> return PS(cur, col, delim, sp, md, strict, prev);
 
-let ps_enter_delim st =
-  match st with
-  | PS cur top_col delim sp md strict prev -> PS cur top_col (delim + 1) sp md strict prev
+let ps_enter_delim = func(st):
+                         match (st) with:
+                         | PS(cur, top_col, delim, sp, md, strict, prev) -> return PS(cur, top_col, delim + 1, sp, md, strict, prev);
 
-let ps_leave_delim st =
-  match st with
-  | PS cur top_col delim sp md strict prev -> PS cur top_col (delim - 1) sp md strict prev
+let ps_leave_delim = func(st):
+                         match (st) with:
+                         | PS(cur, top_col, delim, sp, md, strict, prev) -> return PS(cur, top_col, delim - 1, sp, md, strict, prev);
 
-let ps_set_pipe_stop flag st =
-  match st with
-  | PS cur top_col delim _ _ strict prev -> PS cur top_col delim flag delim strict prev
+let ps_set_pipe_stop = func(flag, st):
+                           match (st) with:
+                           | PS(cur, top_col, delim, _, _, strict, prev) -> return PS(cur, top_col, delim, flag, delim, strict, prev);
 
-let ps_restore_pipe_stop flag md st =
-  match st with
-  | PS cur top_col delim _ _ strict prev -> PS cur top_col delim flag md strict prev
+let ps_restore_pipe_stop = func(flag, md, st):
+                               match (st) with:
+                               | PS(cur, top_col, delim, _, _, strict, prev) -> return PS(cur, top_col, delim, flag, md, strict, prev);
 
-let ps_should_stop_pipe st =
-  match st with
-  | PS _ _ delim sp md _ _ -> sp && delim == md
+let ps_should_stop_pipe = func(st):
+                              match (st) with:
+                              | PS(_, _, delim, sp, md, _, _) -> return sp && delim == md;
 
-let rec ps_skip_seps st =
-  if ps_kind st == TKNewline || ps_kind st == TKSemi then ps_skip_seps (ps_adv st) else st
+let ps_skip_seps = func(st):
+                       if (ps_kind(st) == TKNewline || ps_kind(st) == TKSemi):
+                           return ps_skip_seps(ps_adv(st));
+                       else:
+                           return st;
 
-let ps_starts_block st =
-  ps_kind st == TKIndent || (ps_kind st == TKNewline && ps_kind (ps_adv st) == TKIndent)
+let ps_starts_block = func(st):
+                          return ps_kind(st) == TKIndent || (ps_kind(st) == TKNewline && ps_kind(ps_adv(st)) == TKIndent);
 
-let binding_start k = k == TKKwLet || k == TKKwVal || k == TKKwVar
+let binding_start = func(k):
+                        return k == TKKwLet || k == TKKwVal || k == TKKwVar;
 
-let rec is_var_pat pat =
-  match pat with
-  | PVar _ -> true
-  | PTuple ps -> core.list_all is_var_pat ps
-  | _ -> false
+let is_var_pat = func(pat):
+                     match (pat) with:
+                     | PWild -> return true;
+                     | PVar(_) -> return true;
+                     | PTuple(ps) -> return core.list_all(is_var_pat, ps);
+                     | _ -> return false;
 
-let check_binding start pat rhs =
-  if ps_strict start then
-    if not (is_var_pat pat) then panic "expected a binding name"
-    else if ps_kind start == TKKwLet && ps_kind rhs != TKKwFunc && ps_kind rhs != TKKwImport then
-      panic "let declares a func, struct, or import; use val or var for values"
-    else if ps_kind start != TKKwLet && (ps_kind rhs == TKKwFunc || ps_kind rhs == TKKwStruct || ps_kind rhs == TKKwImport) then
-      panic "declare functions, structs, and imports with let"
-    else ()
-  else ()
+let check_binding = func(start, pat, rhs):
+                        if (ps_strict(start)):
+                            if (not(is_var_pat(pat))):
+                                return panic("expected a binding name");
+                            else if (ps_kind(start) == TKKwLet && ps_kind(rhs) != TKKwFunc && ps_kind(rhs) != TKKwImport && ps_kind(rhs) != TKKwType && ps_kind(rhs) != TKKwStruct):
+                                return panic("let declares a func, struct, type, or import; use val or var for values");
+                            else if (ps_kind(start) != TKKwLet && (ps_kind(rhs) == TKKwFunc || ps_kind(rhs) == TKKwStruct || ps_kind(rhs) == TKKwType || ps_kind(rhs) == TKKwImport)):
+                                return panic("declare functions, structs, types, and imports with let");
+                            else:
+                                return ();
+                        else:
+                            return ();
 
-let open_kind_of_expr ex =
-  let rec head_fn e =
-    match e with
-    | EApp f _ -> head_fn f
-    | _ -> e
-  in
-  let fn = head_fn ex in
-  let nm =
-    match fn with
-    | EVar s -> s
-    | EFieldGet _ s -> s
-    | _ -> ""
-  in
-  if nm == "file_open" || nm == "open_file" then 1
-  else if nm == "dir_open" || nm == "open_dir" then 2
-  else 0
+let open_kind_of_expr = func(ex):
+                            let head_fn = func(e):
+                                              match (e) with:
+                                              | EApp(f, _) -> return head_fn(f);
+                                              | _ -> return e;
+                            val fn = head_fn(ex);
+                            val nm =
+                                match (fn) with:
+                                | EVar(s) -> s
+                                | EFieldGet(_, s) -> s
+                                | _ -> "";
+                            if (nm == "file_open" || nm == "open_file"):
+                                return 1;
+                            else if (nm == "dir_open" || nm == "open_dir"):
+                                return 2;
+                            else:
+                                return 0;
 
-let is_close_defer_for open_kind var_name defer_ex =
-  match defer_ex with
-  | EClose (EVar v) -> v == var_name
-  | EApp fn (EVar v) ->
-      if v != var_name then false
-      else
-        let fn_nm =
-          match fn with
-          | EVar s -> s
-          | EFieldGet _ s -> s
-          | _ -> ""
-        in
-        if open_kind == 1 then
-          fn_nm == "file_close" || fn_nm == "close_file" || fn_nm == "close"
-        else
-          fn_nm == "dir_close" || fn_nm == "close_dir" || fn_nm == "close"
-  | _ -> false
+let is_close_defer_for = func(open_kind, var_name, defer_ex):
+                             match (defer_ex) with:
+                             | EClose(EVar(v)) -> return v == var_name;
+                             | EApp(fn, EVar(v)) ->
+                                 if (v != var_name):
+                                     return false;
+                                 else:
+                                     val fn_nm =
+                                         match (fn) with:
+                                         | EVar(s) -> s
+                                         | EFieldGet(_, s) -> s
+                                         | _ -> "";
+                                     if (open_kind == 1):
+                                         return fn_nm == "file_close" || fn_nm == "close_file" || fn_nm == "close";
+                                     else:
+                                         return fn_nm == "dir_close" || fn_nm == "close_dir" || fn_nm == "close";
+                             | _ -> return false;
 
-let rec annotate_result ex rt =
-  match ex with
-  | EFn p ann body -> EFn p ann (annotate_result body rt)
-  | _ -> EAnnot ex rt
+let annotate_result = func(ex, rt):
+                          match (ex) with:
+                          | EFn(p, ann, body) -> return EFn(p, ann, annotate_result(body, rt));
+                          | _ -> return EAnnot(ex, rt);
 
-let annotate_binding start rhs ann ex =
-  match ann with
-  | None -> ex
-  | Some rt ->
-      if ps_strict start && ps_kind rhs == TKKwFunc then annotate_result ex rt
-      else EAnnot ex rt
+let annotate_binding = func(start, rhs, ann, ex):
+                           match (ann) with:
+                           | None -> return ex;
+                           | Some(rt) ->
+                               if (ps_strict(start) && ps_kind(rhs) == TKKwFunc):
+                                   return annotate_result(ex, rt);
+                               else:
+                                   return EAnnot(ex, rt);
 
-let starts_pat_atom_kind k =
-  match k with
-  | TKUnderscore -> true
-  | TKLower -> true
-  | TKUpper -> true
-  | TKInt -> true
-  | TKFloat -> true
-  | TKString -> true
-  | TKKwTrue -> true
-  | TKKwFalse -> true
-  | TKLParen -> true
-  | TKLBracket -> true
-  | _ -> false
+let starts_pat_atom_kind = func(k):
+                               match (k) with:
+                               | TKUnderscore -> return true;
+                               | TKLower -> return true;
+                               | TKUpper -> return true;
+                               | TKInt -> return true;
+                               | TKFloat -> return true;
+                               | TKString -> return true;
+                               | TKKwTrue -> return true;
+                               | TKKwFalse -> return true;
+                               | TKLParen -> return true;
+                               | TKLBracket -> return true;
+                               | _ -> return false;
 
-type PatMode = PMTop | PMCons | PMApp | PMAtom
+let PatMode = type:
+                  PMTop
+                  PMCons
+                  PMApp
+                  PMAtom
 
-let rec parse_pat_mode mode st =
-  match mode with
-  | PMTop -> parse_pat_mode PMCons st
-  | PMCons ->
-      let (hd, st1) = parse_pat_mode PMApp st in
-      if ps_kind st1 == TKColonColon then
-        let (tl, st2) = parse_pat_mode PMCons (ps_adv st1) in
-        (PCons hd tl, st2)
-      else (hd, st1)
-  | PMApp ->
-      if ps_kind st == TKUpper then
-        let cname = ps_lexeme st in
-        let rec read_args s acc =
-          if starts_pat_atom_kind (ps_kind s) then
-            let (a, s1) = parse_pat_mode PMAtom s in
-            read_args s1 (a :: acc)
-          else (PCtor cname (list_rev acc), s)
-        in
-        read_args (ps_adv st) []
-      else parse_pat_mode PMAtom st
-  | PMAtom ->
-      match ps_peek st 0 with
-      | BTok TKUnderscore _ _ _ _ _ -> (PWild, ps_adv st)
-      | BTok TKLower name _ _ _ _ -> (PVar name, ps_adv st)
-      | BTok TKUpper cname _ _ _ _ -> (PCtor cname [], ps_adv st)
-      | BTok TKInt _ iv _ _ _ -> (PInt iv, ps_adv st)
-      | BTok TKFloat _ _ fv _ _ -> (PFloat fv, ps_adv st)
-      | BTok TKString s _ _ _ _ -> (PString s, ps_adv st)
-      | BTok TKKwTrue _ _ _ _ _ -> (PBool true, ps_adv st)
-      | BTok TKKwFalse _ _ _ _ _ -> (PBool false, ps_adv st)
-      | BTok TKLParen _ _ _ _ _ ->
-          let st1 = ps_adv st in
-          if ps_kind st1 == TKRParen then (PUnit, ps_adv st1)
-          else
-            let (first, st2) = parse_pat_mode PMTop st1 in
-            if ps_kind st2 == TKComma then
-              let rec read_tuple s acc =
-                if ps_kind s == TKComma then
-                  let (p, s1) = parse_pat_mode PMTop (ps_adv s) in
-                  read_tuple s1 (p :: acc)
-                else
-                  let (_, s2) = ps_expect TKRParen "expected ')'" s in
-                  (PTuple (list_rev acc), s2)
-              in
-              read_tuple st2 [first]
-            else
-              let (_, st3) = ps_expect TKRParen "expected ')'" st2 in
-              (first, st3)
-      | BTok TKLBracket _ _ _ _ _ ->
-          let st1 = ps_adv st in
-          if ps_kind st1 == TKRBracket then (PList [], ps_adv st1)
-          else
-            let rec read_list s acc =
-              let (p, s1) = parse_pat_mode PMTop s in
-              if ps_kind s1 == TKComma then read_list (ps_adv s1) (p :: acc)
-              else
-                let (_, s2) = ps_expect TKRBracket "expected ']'" s1 in
-                (PList (list_rev (p :: acc)), s2)
-            in
-            read_list st1 []
-      | BTok _ lexeme _ _ _ _ ->
-          panic ("stage2 parse error: expected pattern, got '" ++ lexeme ++ "'")
+let parse_pat_mode = func(mode, st):
+                         match (mode) with:
+                         | PMTop -> return parse_pat_mode(PMCons, st);
+                         | PMCons ->
+                             val (hd, st1) = parse_pat_mode(PMApp, st);
+                             if (ps_kind(st1) == TKColonColon):
+                                 val (tl, st2) = parse_pat_mode(PMCons, ps_adv(st1));
+                                 return (PCons(hd, tl), st2);
+                             else:
+                                 return (hd, st1);
+                         | PMApp ->
+                             if (ps_kind(st) == TKUpper):
+                                 val cname = ps_lexeme(st);
+                                 val s0 = ps_adv(st);
+                                 if (ps_kind(s0) == TKLParen):
+                                     val s_in = ps_enter_delim(ps_adv(s0));
+                                     if (ps_kind(s_in) == TKRParen):
+                                         return (PCtor(cname, []), ps_leave_delim(ps_adv(s_in)));
+                                     else:
+                                         let read_cargs = func(s, acc):
+                                                              val (a, s1) = parse_pat_mode(PMTop, s);
+                                                              if (ps_kind(s1) == TKComma):
+                                                                  return read_cargs(ps_adv(s1), a :: acc);
+                                                              else:
+                                                                  val (_, s2) = ps_expect(TKRParen, "expected ')' after constructor pattern", s1);
+                                                                  return (PCtor(cname, list_rev(a :: acc)), ps_leave_delim(s2));
+                                         return read_cargs(s_in, []);
+                                 else if (not(ps_strict(st))):
+                                     let read_args = func(s, acc):
+                                                         if (starts_pat_atom_kind(ps_kind(s))):
+                                                             val (a, s1) = parse_pat_mode(PMAtom, s);
+                                                             return read_args(s1, a :: acc);
+                                                         else:
+                                                             return (PCtor(cname, list_rev(acc)), s);
+                                     return read_args(s0, []);
+                                 else:
+                                     return (PCtor(cname, []), s0);
+                             else:
+                                 return parse_pat_mode(PMAtom, st);
+                         | PMAtom ->
+                             match (ps_peek(st, 0)) with:
+                             | BTok(TKUnderscore, _, _, _, _, _) -> return (PWild, ps_adv(st));
+                             | BTok(TKLower, name, _, _, _, _) -> return (PVar(name), ps_adv(st));
+                             | BTok(TKUpper, cname, _, _, _, _) -> return (PCtor(cname, []), ps_adv(st));
+                             | BTok(TKInt, _, iv, _, _, _) -> return (PInt(iv), ps_adv(st));
+                             | BTok(TKFloat, _, _, fv, _, _) -> return (PFloat(fv), ps_adv(st));
+                             | BTok(TKString, s, _, _, _, _) -> return (PString(s), ps_adv(st));
+                             | BTok(TKKwTrue, _, _, _, _, _) -> return (PBool(true), ps_adv(st));
+                             | BTok(TKKwFalse, _, _, _, _, _) -> return (PBool(false), ps_adv(st));
+                             | BTok(TKLParen, _, _, _, _, _) ->
+                                 val st1 = ps_adv(st);
+                                 if (ps_kind(st1) == TKRParen):
+                                     return (PUnit, ps_adv(st1));
+                                 else:
+                                     val (first, st2) = parse_pat_mode(PMTop, st1);
+                                     if (ps_kind(st2) == TKComma):
+                                         let read_tuple = func(s, acc):
+                                                              if (ps_kind(s) == TKComma):
+                                                                  val (p, s1) = parse_pat_mode(PMTop, ps_adv(s));
+                                                                  return read_tuple(s1, p :: acc);
+                                                              else:
+                                                                  val (_, s2) = ps_expect(TKRParen, "expected ')'", s);
+                                                                  return (PTuple(list_rev(acc)), s2);
+                                         return read_tuple(st2, [first]);
+                                     else:
+                                         val (_, st3) = ps_expect(TKRParen, "expected ')'", st2);
+                                         return (first, st3);
+                             | BTok(TKLBracket, _, _, _, _, _) ->
+                                 val st1 = ps_adv(st);
+                                 if (ps_kind(st1) == TKRBracket):
+                                     return (PList([]), ps_adv(st1));
+                                 else:
+                                     let read_list = func(s, acc):
+                                                         val (p, s1) = parse_pat_mode(PMTop, s);
+                                                         if (ps_kind(s1) == TKComma):
+                                                             return read_list(ps_adv(s1), p :: acc);
+                                                         else:
+                                                             val (_, s2) = ps_expect(TKRBracket, "expected ']'", s1);
+                                                             return (PList(list_rev(p :: acc)), s2);
+                                     return read_list(st1, []);
+                             | BTok(_, lexeme, _, _, _, _) ->
+                                 return panic("stage2 parse error: expected pattern, got '" ++ lexeme ++ "'");
 
-let parse_comma_pat_if_strict is_strict pat st =
-  if is_strict && ps_kind st == TKComma then
-    let rec read_ps s acc =
-      if ps_kind s == TKComma then
-        let (p, s1) = parse_pat_mode PMTop (ps_adv s) in
-        read_ps s1 (p :: acc)
-      else (PTuple (list_rev acc), s)
-    in
-    read_ps st [pat]
-  else (pat, st)
+let parse_comma_pat_if_strict = func(is_strict, pat, st):
+                                    if (is_strict && ps_kind(st) == TKComma):
+                                        let read_ps = func(s, acc):
+                                                          if (ps_kind(s) == TKComma):
+                                                              val (p, s1) = parse_pat_mode(PMTop, ps_adv(s));
+                                                              return read_ps(s1, p :: acc);
+                                                          else:
+                                                              return (PTuple(list_rev(acc)), s);
+                                        return read_ps(st, [pat]);
+                                    else:
+                                        return (pat, st);
 
-let bin_op_info k =
-  match k with
-  | TKPipeGt -> (true, BPipe, 1, false)
-  | TKPipePipe -> (true, BOr, 2, false)
-  | TKAmpAmp -> (true, BAnd, 3, false)
-  | TKPipe -> (true, BBitOr, 4, false)
-  | TKCaret -> (true, BBitXor, 5, false)
-  | TKAmp -> (true, BBitAnd, 6, false)
-  | TKEqEq -> (true, BEq, 7, false)
-  | TKBangEq -> (true, BNeq, 7, false)
-  | TKLt -> (true, BLt, 7, false)
-  | TKLtEq -> (true, BLe, 7, false)
-  | TKGt -> (true, BGt, 7, false)
-  | TKGtEq -> (true, BGe, 7, false)
-  | TKLtLt -> (true, BShl, 8, false)
-  | TKGtGt -> (true, BShr, 8, false)
-  | TKColonColon -> (true, BCons, 9, true)
-  | TKPlus -> (true, BAddInt, 10, false)
-  | TKMinus -> (true, BSubInt, 10, false)
-  | TKPlusDot -> (true, BAddFloat, 10, false)
-  | TKMinusDot -> (true, BSubFloat, 10, false)
-  | TKPlusPlus -> (true, BConcat, 10, false)
-  | TKStar -> (true, BMulInt, 11, false)
-  | TKSlash -> (true, BDivInt, 11, false)
-  | TKPercent -> (true, BModInt, 11, false)
-  | TKStarDot -> (true, BMulFloat, 11, false)
-  | TKSlashDot -> (true, BDivFloat, 11, false)
-  | _ -> (false, BAddInt, 0, false)
+let bin_op_info = func(k):
+                      match (k) with:
+                      | TKPipeGt -> return (true, BPipe, 1, false);
+                      | TKPipePipe -> return (true, BOr, 2, false);
+                      | TKAmpAmp -> return (true, BAnd, 3, false);
+                      | TKPipe -> return (true, BBitOr, 4, false);
+                      | TKCaret -> return (true, BBitXor, 5, false);
+                      | TKAmp -> return (true, BBitAnd, 6, false);
+                      | TKEqEq -> return (true, BEq, 7, false);
+                      | TKBangEq -> return (true, BNeq, 7, false);
+                      | TKLt -> return (true, BLt, 7, false);
+                      | TKLtEq -> return (true, BLe, 7, false);
+                      | TKGt -> return (true, BGt, 7, false);
+                      | TKGtEq -> return (true, BGe, 7, false);
+                      | TKLtLt -> return (true, BShl, 8, false);
+                      | TKGtGt -> return (true, BShr, 8, false);
+                      | TKColonColon -> return (true, BCons, 9, true);
+                      | TKPlus -> return (true, BAddInt, 10, false);
+                      | TKMinus -> return (true, BSubInt, 10, false);
+                      | TKPlusDot -> return (true, BAddFloat, 10, false);
+                      | TKMinusDot -> return (true, BSubFloat, 10, false);
+                      | TKPlusPlus -> return (true, BConcat, 10, false);
+                      | TKStar -> return (true, BMulInt, 11, false);
+                      | TKSlash -> return (true, BDivInt, 11, false);
+                      | TKPercent -> return (true, BModInt, 11, false);
+                      | TKStarDot -> return (true, BMulFloat, 11, false);
+                      | TKSlashDot -> return (true, BDivFloat, 11, false);
+                      | _ -> return (false, BAddInt, 0, false);
 
-let starts_atom_kind k =
-  match k with
-  | TKInt -> true
-  | TKFloat -> true
-  | TKString -> true
-  | TKKwTrue -> true
-  | TKKwFalse -> true
-  | TKLower -> true
-  | TKUpper -> true
-  | TKLParen -> true
-  | TKLBracket -> true
-  | TKKwBegin -> true
-  | TKKwImport -> true
-  | TKKwBreak -> true
-  | TKKwContinue -> true
-  | _ -> false
+let starts_atom_kind = func(k):
+                           match (k) with:
+                           | TKInt -> return true;
+                           | TKFloat -> return true;
+                           | TKString -> return true;
+                           | TKKwTrue -> return true;
+                           | TKKwFalse -> return true;
+                           | TKLower -> return true;
+                           | TKUpper -> return true;
+                           | TKLParen -> return true;
+                           | TKLBracket -> return true;
+                           | TKKwBegin -> return true;
+                           | TKKwImport -> return true;
+                           | TKKwBreak -> return true;
+                           | TKKwContinue -> return true;
+                           | _ -> return false;
 
-type TyMode = TMTop | TMTuple | TMApp | TMAtom
+let TyMode = type:
+                 TMTop
+                 TMTuple
+                 TMApp
+                 TMAtom
 
-let rec try_type_mode mode st =
-  match mode with
-  | TMTop ->
-      match try_type_mode TMTuple st with
-      | None -> None
-      | Some (l, s1) ->
-          if ps_kind s1 == TKArrow then
-            match try_type_mode TMTop (ps_adv s1) with
-            | None -> None
-            | Some (r, s2) -> Some (TEFun l r, s2)
-          else Some (l, s1)
-  | TMTuple ->
-      match try_type_mode TMApp st with
-      | None -> None
-      | Some (first, s1) ->
-          if ps_kind s1 != TKStar then Some (first, s1)
-          else
-            let rec read_ts s acc =
-              if ps_kind s == TKStar then
-                match try_type_mode TMApp (ps_adv s) with
-                | None -> None
-                | Some (e, s2) -> read_ts s2 (e :: acc)
-              else Some (TETuple (list_rev acc), s)
-            in
-            read_ts s1 [first]
-  | TMApp ->
-      if ps_kind st == TKUpper then
-        let cname = ps_lexeme st in
-        let rec read_args s acc =
-          let k = ps_kind s in
-          if k == TKLower || k == TKUpper || k == TKLParen then
-            match try_type_mode TMAtom s with
-            | None -> None
-            | Some (a, s1) -> read_args s1 (a :: acc)
-          else Some (TECon cname (list_rev acc), s)
-        in
-        read_args (ps_adv st) []
-      else try_type_mode TMAtom st
-  | TMAtom ->
-      if ps_kind st == TKBang then
-        match try_type_mode TMAtom (ps_adv st) with
-        | None -> None
-        | Some (inner, s1) -> Some (TEFallible inner, s1)
-      else if ps_kind st == TKStar then
-        match try_type_mode TMAtom (ps_adv st) with
-        | None -> None
-        | Some (inner, s1) -> Some (TEPtr inner, s1)
-      else if ps_kind st == TKLower || ps_kind st == TKUpper then
-        let base = TECon (ps_lexeme st) [] in
-        let rec arrays ty s =
-          if ps_strict s && ps_kind s == TKLBracket && ps_kind (ps_adv s) == TKRBracket then
-            arrays (TECon "List" [ty]) (ps_adv (ps_adv s))
-          else Some (ty, s)
-        in
-        arrays base (ps_adv st)
-      else if ps_kind st == TKLParen then
-        let s1 = ps_enter_delim (ps_adv st) in
-        match try_type_mode TMTop s1 with
-        | None -> None
-        | Some (t, s2) ->
-            if ps_kind s2 == TKRParen then Some (t, ps_leave_delim (ps_adv s2))
-            else None
-      else None
+let try_type_mode = func(mode, st):
+                        match (mode) with:
+                        | TMTop ->
+                            match (try_type_mode(TMTuple, st)) with:
+                            | None -> return None;
+                            | Some((l, s1)) ->
+                                if (ps_kind(s1) == TKArrow):
+                                    match (try_type_mode(TMTop, ps_adv(s1))) with:
+                                    | None -> return None;
+                                    | Some((r, s2)) -> return Some((TEFun(l, r), s2));
+                                else:
+                                    return Some((l, s1));
+                        | TMTuple ->
+                            match (try_type_mode(TMApp, st)) with:
+                            | None -> return None;
+                            | Some((first, s1)) ->
+                                if (ps_kind(s1) != TKStar):
+                                    return Some((first, s1));
+                                else:
+                                    let read_ts = func(s, acc):
+                                                      if (ps_kind(s) == TKStar):
+                                                          match (try_type_mode(TMApp, ps_adv(s))) with:
+                                                          | None -> return None;
+                                                          | Some((e, s2)) -> return read_ts(s2, e :: acc);
+                                                      else:
+                                                          return Some((TETuple(list_rev(acc)), s));
+                                    return read_ts(s1, [first]);
+                        | TMApp ->
+                            if (ps_kind(st) == TKUpper && ps_kind(ps_adv(st)) != TKLBracket):
+                                val cname = ps_lexeme(st);
+                                let read_args = func(s, acc):
+                                                    val k = ps_kind(s);
+                                                    if (k == TKLower || k == TKUpper || k == TKLParen):
+                                                        match (try_type_mode(TMAtom, s)) with:
+                                                        | None -> return None;
+                                                        | Some((a, s1)) -> return read_args(s1, a :: acc);
+                                                    else:
+                                                        return Some((TECon(cname, list_rev(acc)), s));
+                                return read_args(ps_adv(st), []);
+                            else:
+                                return try_type_mode(TMAtom, st);
+                        | TMAtom ->
+                            if (ps_kind(st) == TKBang):
+                                match (try_type_mode(TMAtom, ps_adv(st))) with:
+                                | None -> return None;
+                                | Some((inner, s1)) -> return Some((TEFallible(inner), s1));
+                            else if (ps_kind(st) == TKStar):
+                                match (try_type_mode(TMAtom, ps_adv(st))) with:
+                                | None -> return None;
+                                | Some((inner, s1)) -> return Some((TEPtr(inner), s1));
+                            else if (ps_kind(st) == TKLower || ps_kind(st) == TKUpper):
+                                val base = TECon(ps_lexeme(st), []);
+                                let arrays = func(ty, s):
+                                                 if (ps_strict(s) && ps_kind(s) == TKLBracket):
+                                                     val s1 = ps_adv(s);
+                                                     if (ps_kind(s1) == TKRBracket):
+                                                         return arrays(TECon("List", [ty]), ps_adv(s1));
+                                                     else if (ps_kind(s1) == TKInt):
+                                                         val sz = match (ps_peek(s1, 0)) with: | BTok(_, _, iv, _, _, _) -> iv;
+                                                         val s2 = ps_adv(s1);
+                                                         if (ps_kind(s2) == TKRBracket):
+                                                             return arrays(TEArray(ty, sz), ps_adv(s2));
+                                                         else:
+                                                             return None;
+                                                     else:
+                                                         return None;
+                                                 else:
+                                                     return Some((ty, s));
+                                return arrays(base, ps_adv(st));
+                            else if (ps_kind(st) == TKLParen):
+                                val s1 = ps_enter_delim(ps_adv(st));
+                                match (try_type_mode(TMTop, s1)) with:
+                                | None -> return None;
+                                | Some((t, s2)) ->
+                                    if (ps_kind(s2) == TKRParen):
+                                        return Some((t, ps_leave_delim(ps_adv(s2))));
+                                    else:
+                                        return None;
+                            else:
+                                return None;
 
-let parse_type_mode mode st =
-  match try_type_mode mode st with
-  | Some res -> res
-  | None -> panic ("stage2 parse error: expected type, got '" ++ ps_lexeme st ++ "'")
+let parse_type_mode = func(mode, st):
+                          match (try_type_mode(mode, st)) with:
+                          | Some(res) -> return res;
+                          | None -> return panic("stage2 parse error: expected type, got '" ++ ps_lexeme(st) ++ "'");
 
-type ExprMode =
-  | EMSeq | EMBlockOrExpr | EMBlock Int | EMExpr | EMLet | EMFunc | EMIf | EMMatch
-  | EMWhile | EMFor
-  | EMBin Int | EMUnary | EMApp | EMPostfix | EMAtom
+let ExprMode = type:
+                   EMSeq
+                   EMBlockOrExpr
+                   EMBlock(Int)
+                   EMExpr
+                   EMLet
+                   EMFunc
+                   EMIf
+                   EMMatch
+                   EMWhile
+                   EMFor
+                   EMForEach
+                   EMBin(Int)
+                   EMUnary
+                   EMApp
+                   EMPostfix
+                   EMAtom
 
-let wrap_params_ann params anns body =
-  let rec go i acc =
-    if i < 0 then acc
-    else
-      let ann = if i < list_len anns then list_nth anns i else None in
-      go (i - 1) (EFn (list_nth params i) ann acc)
-  in
-  go (list_len params - 1) body
+let wrap_params_ann = func(params, anns, body):
+                          let go = func(i, acc):
+                                       if (i < 0):
+                                           return acc;
+                                       else:
+                                           val ann = if (i < list_len(anns)): list_nth(anns, i) else: None;
+                                           return go(i - 1, EFn(list_nth(params, i), ann, acc));
+                          return go(list_len(params) - 1, body);
 
-let wrap_params params body = wrap_params_ann params [] body
+let wrap_params = func(params, body): return wrap_params_ann(params, [], body);
 
-let rec parse_expr_mode mode st =
-  match mode with
-  | EMSeq ->
-      let (left, st1) = parse_expr_mode EMExpr st in
-      if ps_kind st1 == TKSemi then
-        let st2 = ps_adv st1 in
-        let (right, st3) = parse_expr_mode EMSeq st2 in
-        (EBin BSeq left right, st3)
-      else (left, st1)
-  | EMBlockOrExpr ->
-      if ps_starts_block st then parse_expr_mode (EMBlock 0) st
-      else parse_expr_mode EMExpr st
-  | EMBlock min_col ->
-      let s0 = if ps_kind st == TKNewline then ps_adv st else st in
-      let (ind_tok, s1) = ps_expect TKIndent "expected indent in block" s0 in
-      let ind_col = match ind_tok with | BTok _ _ _ _ _ c -> c in
-      let _ =
-        if min_col > 0 && ind_col <= min_col then
-          panic "stage2 parse error: expected block indented relative to keyword column"
-        else ()
-      in
-      let rec read_lines s acc =
-        let sx = ps_skip_seps s in
-        if ps_kind sx == TKDedent || ps_kind sx == TKEof then (list_rev acc, sx)
-        else
-          let old_top = match sx with | PS _ tc _ _ _ _ _ -> tc in
-          let sl = ps_set_top (ps_col sx) sx in
-          if binding_start (ps_kind sl) then
-            let is_var = ps_kind sl == TKKwVar in
-            let st1 = ps_adv sl in
-            let is_rec = (not is_var) && ps_kind st1 == TKKwRec in
-            let st2 = if is_rec then ps_adv st1 else st1 in
-            let (pat, params, st3) =
-              if (not (ps_strict st2)) && (not is_var) && ps_kind st2 == TKLower && ps_kind (ps_adv st2) != TKEq && ps_kind (ps_adv st2) != TKColon then
-                let fn_name = ps_lexeme st2 in
-                let rec read_ps ps pacc =
-                  if ps_kind ps != TKEq && ps_kind ps != TKColon && ps_kind ps != TKEof then
-                    let (p, ps1) = parse_pat_mode PMAtom ps in
-                    read_ps ps1 (p :: pacc)
-                  else (PVar fn_name, list_rev pacc, ps)
-                in
-                read_ps (ps_adv st2) []
-              else
-                let (p, s_p) = parse_pat_mode PMTop st2 in
-                let (p2, s_p2) = parse_comma_pat_if_strict (ps_strict sl) p s_p in
-                (p2, [], s_p2)
-            in
-            let (ret_ann, st3b) =
-              if ps_kind st3 == TKColon && not (ps_starts_block (ps_adv st3)) then
-                let (rt, s_rt) = parse_type_mode TMTop (ps_adv st3) in
-                (Some rt, s_rt)
-              else (None, st3)
-            in
-            let (_, st4) =
-              if ps_kind st3b == TKEq || (not (ps_strict st3b) && ps_kind st3b == TKColon) then (ps_peek st3b 0, ps_adv st3b)
-              else ps_expect TKEq "expected '=' in block let" st3b
-            in
-            let _ = check_binding sl pat st4 in
-            let (raw_val0, st5a) = parse_expr_mode EMBlockOrExpr st4 in
-            let (raw_val, st5) =
-              if ps_strict sl && ps_kind sl != TKKwLet && ps_kind st5a == TKComma then
-                let rec read_vals s vacc =
-                  if ps_kind s == TKComma then
-                    let (v1, s1) = parse_expr_mode EMExpr (ps_adv s) in
-                    read_vals s1 (v1 :: vacc)
-                  else (ETuple (list_rev vacc), s)
-                in
-                read_vals st5a [raw_val0]
-              else (raw_val0, st5a)
-            in
-            let ann_val = annotate_binding sl st4 ret_ann raw_val in
-            let is_rec = is_rec || (ps_strict sl && ps_kind sl == TKKwLet && ps_kind st4 == TKKwFunc) in
-            let val_e = if is_empty params then ann_val else wrap_params params ann_val in
-            let item_kind = if is_var then 3 else 0 in
-            if not (ps_strict sl) && (not is_var) && (ps_kind st5 == TKKwIn || (ps_kind st5 == TKNewline && ps_kind (ps_adv st5) == TKKwIn)) then
-              let s_in = if ps_kind st5 == TKNewline then ps_adv (ps_adv st5) else ps_adv st5 in
-              let s_in2 = if ps_kind s_in == TKNewline && not (ps_starts_block s_in) then ps_adv s_in else s_in in
-              let (ebody, st6) = parse_expr_mode EMBlockOrExpr s_in2 in
-              read_lines (ps_set_top old_top st6) ((2, false, PWild, ELet is_rec pat val_e ebody) :: acc)
-            else
-              read_lines (ps_set_top old_top (finish_statement st5)) ((item_kind, is_rec, pat, val_e) :: acc)
-          else if ps_kind sl == TKKwDefer then
-            let st1 = ps_adv sl in
-            let st2 = if ps_kind st1 == TKColon || ps_kind st1 == TKEq then ps_adv st1 else st1 in
-            let (act, st3) = parse_expr_mode EMBlockOrExpr st2 in
-            read_lines (ps_set_top old_top (finish_statement st3)) ((1, false, PWild, act) :: acc)
-          else
-            let (lhs, st1) = parse_expr_mode EMExpr sl in
-            let (item_e, st2) =
-              if ps_kind st1 == TKEq then
-                let (rhs, s_r) = parse_expr_mode EMBlockOrExpr (ps_adv st1) in
-                let assign_e =
-                  match lhs with
-                  | EVar nm -> EAssign nm rhs
-                  | EFieldGet obj fld -> EFieldSet obj fld rhs
-                  | EPtrFieldGet ptr fld -> EPtrFieldSet ptr fld rhs
-                  | EUnary UDeref ptr -> EDerefSet ptr rhs
-                  | _ -> panic "stage2 parse error: invalid assignment target"
-                in
-                (assign_e, s_r)
-              else (lhs, st1)
-            in
-            read_lines (ps_set_top old_top (finish_statement st2)) ((2, false, PWild, item_e) :: acc)
-      in
-      let (items, s_end) = read_lines s1 [] in
-      let (_, s_done) = ps_expect TKDedent "expected dedent after block" s_end in
-      let _ =
-        if ps_strict st then
-          let nitems = list_len items in
-          let rec check_opens idx =
-            if idx >= nitems then ()
-            else
-              let (kind, _, pat, ex) = list_nth items idx in
-              let okind = open_kind_of_expr ex in
-              if okind > 0 then
-                if kind == 2 then
-                  panic "stage2 parse error: opened file/folder must be bound and immediately closed with 'defer'"
-                else
-                  let vname =
-                    match pat with
-                    | PVar nm -> nm
-                    | _ -> panic "stage2 parse error: opened file/folder must be bound to a variable name"
-                  in
-                  if idx + 1 >= nitems then
-                    panic ("stage2 parse error: expected 'defer' closing '" ++ vname ++ "' right after opening file/folder")
-                  else
-                    let (nkind, _, _, nex) = list_nth items (idx + 1) in
-                    if nkind != 1 || not (is_close_defer_for okind vname nex) then
-                      panic ("stage2 parse error: expected 'defer' closing '" ++ vname ++ "' right after opening file/folder")
-                    else check_opens (idx + 2)
-              else check_opens (idx + 1)
-          in
-          check_opens 0
-        else ()
-      in
-      let rec fold_items i =
-        if i >= list_len items then EUnit
-        else
-          let (kind, is_rec, pat, ex) = list_nth items i in
-          let is_last = i + 1 == list_len items in
-          if kind == 0 then
-            let rest = if is_last then EUnit else fold_items (i + 1) in
-            ELet is_rec pat ex rest
-          else if kind == 3 then
-            let rest = if is_last then EUnit else fold_items (i + 1) in
-            EVarBind pat ex rest
-          else if kind == 1 then
-            let rest = if is_last then EUnit else fold_items (i + 1) in
-            EScopeDefer ex rest
-          else
-            if is_last then ex
-            else EBin BSeq ex (fold_items (i + 1))
-      in
-      (fold_items 0, s_done)
-  | EMExpr ->
-      let k = ps_kind st in
-      if k == TKKwReturn then
-        let next = ps_adv st in
-        if ps_kind next == TKSemi then (EReturn EUnit, next)
-        else
-          let (value, ending) = parse_expr_mode EMExpr next in
-          (EReturn value, ending)
-      else if k == TKKwLet && not (ps_strict st) then parse_expr_mode EMLet st
-      else if k == TKKwFunc then parse_expr_mode EMFunc st
-      else if k == TKKwIf then parse_expr_mode EMIf st
-      else if k == TKKwMatch then parse_expr_mode EMMatch st
-      else if k == TKKwWhile then parse_expr_mode EMWhile st
-      else if k == TKKwFor then parse_expr_mode EMFor st
-      else parse_expr_mode (EMBin 1) st
-  | EMLet ->
-      let st1 = ps_adv st in
-      let is_rec = ps_kind st1 == TKKwRec in
-      let st2 = if is_rec then ps_adv st1 else st1 in
-      let (pat, params, st3) =
-        if ps_kind st2 == TKLower && ps_kind (ps_adv st2) != TKEq then
-          let fn_name = ps_lexeme st2 in
-          let rec read_ps s acc =
-            if ps_kind s != TKEq && ps_kind s != TKEof then
-              let (p, s1) = parse_pat_mode PMAtom s in
-              read_ps s1 (p :: acc)
-            else (PVar fn_name, list_rev acc, s)
-          in
-          read_ps (ps_adv st2) []
-        else
-          let (p, s1) = parse_pat_mode PMTop st2 in
-          (p, [], s1)
-      in
-      let (_, st4) = ps_expect TKEq "expected '=' in let" st3 in
-      let (raw_val, st5) = parse_expr_mode EMBlockOrExpr st4 in
-      let val_e = if is_empty params then raw_val else wrap_params params raw_val in
-      let st5n = if ps_kind st5 == TKNewline && ps_kind (ps_adv st5) == TKKwIn then ps_adv st5 else st5 in
-      let (_, st6) = ps_expect TKKwIn "expected 'in' in let expression" st5n in
-      let st6n = if ps_kind st6 == TKNewline && not (ps_starts_block st6) then ps_adv st6 else st6 in
-      let (body, st7) = parse_expr_mode EMBlockOrExpr st6n in
-      (ELet is_rec pat val_e body, st7)
-  | EMFunc ->
-      let kw_col = ps_col st in
-      let st1 = ps_adv st in
-      let (params, param_anns, st2) =
-        if ps_kind st1 == TKLParen && ps_kind (ps_adv st1) == TKRParen then
-          ([PUnit], [Some (TECon "Unit" [])], ps_adv (ps_adv st1))
-        else if ps_kind st1 == TKLParen then
-          let s_in = ps_enter_delim (ps_adv st1) in
-          let rec scan_has_colon s depth =
-            let k = ps_kind s in
-            if k == TKEof || depth == 0 then (false, ps_kind s == TKColon || ps_kind s == TKEq)
-            else if k == TKLParen then scan_has_colon (ps_adv s) (depth + 1)
-            else if k == TKRParen then
-              if depth == 1 then
-                let s_after = ps_adv s in
-                let after = ps_kind s_after in
-                let is_ret_arrow =
-                  if after == TKArrow && not (ps_starts_block (ps_adv s_after)) then
-                    match try_type_mode TMTop (ps_adv s_after) with
-                    | Some (_, s_rt) ->
-                        ps_kind s_rt == TKColon || ps_kind s_rt == TKEq || ps_starts_block s_rt
-                    | None -> false
-                  else false
-                in
-                (false, after == TKColon || after == TKEq || is_ret_arrow)
-              else scan_has_colon (ps_adv s) (depth - 1)
-            else if depth == 1 && k == TKColon then (true, true)
-            else scan_has_colon (ps_adv s) depth
-          in
-          let (has_c, is_plist) = scan_has_colon s_in 1 in
-          if has_c || is_plist then
-            let rec read_pl s pacc tacc =
-              let (p, s1) = parse_pat_mode PMTop s in
-              let (ann, s2) =
-                if ps_kind s1 == TKColon then
-                  let (te, sx) = parse_type_mode TMTop (ps_adv s1) in
-                  (Some te, sx)
-                else (None, s1)
-              in
-              if ps_kind s2 == TKComma then read_pl (ps_adv s2) (p :: pacc) (ann :: tacc)
-              else
-                let (_, s3) = ps_expect TKRParen "expected ')' after params" s2 in
-                (list_rev (p :: pacc), list_rev (ann :: tacc), ps_leave_delim s3)
-            in
-            read_pl s_in [] []
-          else
-            let rec read_ps s acc =
-              if ps_kind s != TKArrow && ps_kind s != TKEq && ps_kind s != TKColon && ps_kind s != TKEof then
-                let (p, s1) = parse_pat_mode PMAtom s in
-                read_ps s1 (p :: acc)
-              else (list_rev acc, [], s)
-            in
-            read_ps st1 []
-        else
-          let rec read_ps s acc =
-            if ps_kind s != TKArrow && ps_kind s != TKEq && ps_kind s != TKColon && ps_kind s != TKEof then
-              let (p, s1) = parse_pat_mode PMAtom s in
-              read_ps s1 (p :: acc)
-            else (list_rev acc, [], s)
-          in
-          read_ps st1 []
-      in
-      let _ =
-        if ps_strict st then
-          let (_, after) = ps_expect TKArrow "expected function return type" st2 in
-          let (_, end_ty) = parse_type_mode TMTop after in
-          let (_, body) = ps_expect TKColon "expected ':' after function signature" end_ty in
-          if ps_starts_block body then () else panic "expected indented function body"
-        else ()
-      in
-      let (ret_ann, st3) =
-        if ps_kind st2 == TKArrow then
-          let after_arrow = ps_adv st2 in
-          if ps_starts_block after_arrow then (None, after_arrow)
-          else
-            match try_type_mode TMTop after_arrow with
-            | Some (rt, s_rt) ->
-                if ps_kind s_rt == TKColon || ps_kind s_rt == TKEq then (Some rt, ps_adv s_rt)
-                else if ps_starts_block s_rt then (Some rt, s_rt)
-                else (None, after_arrow)
-            | None -> (None, after_arrow)
-        else if ps_kind st2 == TKColon || ps_kind st2 == TKEq then
-          (None, ps_adv st2)
-        else (None, st2)
-      in
-      let (raw_body, st4) =
-        if ps_starts_block st3 then parse_expr_mode (EMBlock kw_col) st3
-        else parse_expr_mode EMExpr st3
-      in
-      let body0 = match ret_ann with | None -> raw_body | Some rt -> EAnnot raw_body rt in
-      (wrap_params_ann params param_anns body0, st4)
-  | EMIf ->
-      let st1 = ps_adv st in
-      let (cond, st2) = parse_expr_mode EMExpr st1 in
-      let _ = if ps_strict st && ps_kind st2 != TKColon then panic "expected ':' after if condition" else () in
-      let st3 =
-        if ps_kind st2 == TKKwThen || ps_kind st2 == TKEq || ps_kind st2 == TKColon then ps_adv st2
-        else if ps_starts_block st2 then st2
-        else panic "stage2 parse error: expected 'then', '=', ':', or indented block"
-      in
-      let (t_br, st4) = parse_expr_mode (if ps_strict st then EMBlock (ps_col st) else EMBlockOrExpr) st3 in
-      let st4n = if ps_kind st4 == TKNewline && ps_kind (ps_adv st4) == TKKwElse then ps_adv st4 else st4 in
-      if ps_kind st4n == TKKwElse then
-        let _ = if ps_strict st && ps_col st4n != ps_col st then panic "else must align with if" else () in
-        let st5 = ps_adv st4n in
-        let _ = if ps_strict st && ps_kind st5 != TKColon then panic "expected ':' after else" else () in
-        let st5b = if ps_kind st5 == TKEq || ps_kind st5 == TKColon then ps_adv st5 else st5 in
-        let (e_br, st6) = parse_expr_mode (if ps_strict st then EMBlock (ps_col st4n) else EMBlockOrExpr) st5b in
-        (EIf cond t_br e_br, st6)
-      else (EIf cond t_br EUnit, st4)
-  | EMWhile ->
-      let st1 = ps_adv st in
-      let (cond, st2) = parse_expr_mode EMExpr st1 in
-      let st3 = if ps_kind st2 == TKEq || ps_kind st2 == TKColon then ps_adv st2 else st2 in
-      let (body, st4) = parse_expr_mode EMBlockOrExpr st3 in
-      (EWhile cond body, st4)
-  | EMFor ->
-      let st1 = ps_adv st in
-      let (_, st2) = ps_expect TKKwEach "expected 'each' after 'for'" st1 in
-      let (pat, st3) = parse_pat_mode PMTop st2 in
-      let (_, st4) = ps_expect TKKwIn "expected 'in' in for each" st3 in
-      let (col_e, st5) = parse_expr_mode EMExpr st4 in
-      let st6 = if ps_kind st5 == TKEq || ps_kind st5 == TKColon then ps_adv st5 else st5 in
-      let (body, st7) = parse_expr_mode EMBlockOrExpr st6 in
-      (EForEach pat col_e body, st7)
-  | EMMatch ->
-      let st1 = ps_adv st in
-      let (scrut, st2) = parse_expr_mode EMExpr st1 in
-      let st3 =
-        if ps_kind st2 == TKKwWith || ps_kind st2 == TKEq || ps_kind st2 == TKColon then ps_adv st2
-        else panic "stage2 parse error: expected 'with', '=', or ':'"
-      in
-      let (has_ind, st3b) =
-        if ps_starts_block st3 then
-          let sx = if ps_kind st3 == TKNewline then ps_adv st3 else st3 in
-          let (_, si) = ps_expect TKIndent "expected indent in match" sx in
-          (true, si)
-        else
-          (false, if ps_kind st3 == TKNewline then ps_adv st3 else st3)
-      in
-      let st4 = if ps_kind st3b == TKPipe then ps_adv st3b else st3b in
-      let rec read_arms s acc =
-        let (p, s1) = parse_pat_mode PMTop s in
-        let (_, s2) = ps_expect TKArrow "expected '->' in match arm" s1 in
-        let (old_sp, old_md) = match s2 with | PS _ _ _ sp md _ _ -> (sp, md) in
-        let (b, s3) = parse_expr_mode EMBlockOrExpr (ps_set_pipe_stop true s2) in
-        let s3r = ps_restore_pipe_stop old_sp old_md s3 in
-        if ps_kind s3r == TKPipe then read_arms (ps_adv s3r) ((p, b) :: acc)
-        else if ps_kind s3r == TKNewline && ps_kind (ps_adv s3r) == TKPipe then
-          read_arms (ps_adv (ps_adv s3r)) ((p, b) :: acc)
-        else (list_rev ((p, b) :: acc), s3r)
-      in
-      let (arms, st5) = read_arms st4 [] in
-      let st6 =
-        if has_ind then
-          let sx = if ps_kind st5 == TKNewline then ps_adv st5 else st5 in
-          let (_, sd) = ps_expect TKDedent "expected dedent after match" sx in
-          sd
-        else st5
-      in
-      (EMatch scrut arms, st6)
-  | EMBin min_prec ->
-      let (lhs0, st1) = parse_expr_mode EMUnary st in
-      let rec climb lhs s0 =
-        let s = if ps_kind s0 == TKNewline && ps_kind (ps_adv s0) == TKPipeGt then ps_adv s0 else s0 in
-        let (ok, op, prec, rassoc) = bin_op_info (ps_kind s) in
-        let blocked_pipe = ps_kind s == TKPipe && ps_should_stop_pipe s in
-        if not ok || prec < min_prec || blocked_pipe then (lhs, s0)
-        else
-          let next_min = if rassoc then prec else prec + 1 in
-          let s_after = ps_adv s in
-          let k_rhs = ps_kind s_after in
-          let (rhs, s1) =
-            if op == BPipe && (k_rhs == TKKwFunc || k_rhs == TKKwIf || k_rhs == TKKwLet || k_rhs == TKKwMatch) then
-              parse_expr_mode EMExpr s_after
-            else parse_expr_mode (EMBin next_min) s_after
-          in
-          climb (EBin op lhs rhs) s1
-      in
-      climb lhs0 st1
-  | EMUnary ->
-      let k = ps_kind st in
-      if k == TKMinus then
-        let (e, st1) = parse_expr_mode EMUnary (ps_adv st) in
-        (EUnary UNegInt e, st1)
-      else if k == TKMinusDot then
-        let (e, st1) = parse_expr_mode EMUnary (ps_adv st) in
-        (EUnary UNegFloat e, st1)
-      else if k == TKTilde then
-        let (e, st1) = parse_expr_mode EMUnary (ps_adv st) in
-        (EUnary UBitNot e, st1)
-      else if k == TKBang then
-        let (e, st1) = parse_expr_mode EMUnary (ps_adv st) in
-        (EUnary ULogicalNot e, st1)
-      else if k == TKStar then
-        let (e, st1) = parse_expr_mode EMUnary (ps_adv st) in
-        (EUnary UDeref e, st1)
-      else if k == TKAmp then
-        let (e, st1) = parse_expr_mode EMUnary (ps_adv st) in
-        (EUnary UAddrOf e, st1)
-      else if k == TKKwNew then
-        let (e, st1) = parse_expr_mode EMUnary (ps_adv st) in
-        (ENew e, st1)
-      else if k == TKKwClose then
-        let (e, st1) = parse_expr_mode EMUnary (ps_adv st) in
-        (EClose e, st1)
-      else parse_expr_mode EMApp st
-  | EMApp ->
-      let (fn0, st1) = parse_expr_mode EMPostfix st in
-      let rec read_args fn_e s =
-        let can_cont =
-          match s with
-          | PS _ top_col delim _ _ _ _ -> delim > 0 || ps_col s > top_col
-        in
-        if can_cont && starts_atom_kind (ps_kind s) then
-          let (arg, s1) = parse_expr_mode EMPostfix s in
-          read_args (EApp fn_e arg) s1
-        else (fn_e, s)
-      in
-      read_args fn0 st1
-  | EMPostfix ->
-      let (e0, st1) = parse_expr_mode EMAtom st in
-      let rec read_post cur s =
-        if ps_strict s && ps_kind s == TKLBracket then
-          let (idx, ending) = parse_expr_mode EMExpr (ps_enter_delim (ps_adv s)) in
-          let (_, next) = ps_expect TKRBracket "expected ']' after index" ending in
-          read_post (EApp (EApp (EVar "list_nth") cur) idx) (ps_leave_delim next)
-        else if ps_strict s && ps_kind s == TKLParen then
-          let args = ps_enter_delim (ps_adv s) in
-          let rec call fn pos =
-            let (arg, ending) = parse_expr_mode EMExpr pos in
-            let applied = EApp fn arg in
-            if ps_kind ending == TKComma then call applied (ps_adv ending)
-            else
-              let (_, next) = ps_expect TKRParen "expected ')' after arguments" ending in
-              read_post applied (ps_leave_delim next)
-          in
-          if ps_kind args == TKRParen then read_post (EApp cur EUnit) (ps_leave_delim (ps_adv args))
-          else call cur args
-        else if ps_kind s == TKDot then
-          let s1 = ps_adv s in
-          let fnm = ps_lexeme s1 in
-          let member =
-            if ps_strict s && fnm == "len" then EApp (EVar "list_len") cur
-            else if ps_strict s && fnm == "i32" then EToI32 cur
-            else EFieldGet cur fnm
-          in
-          read_post member (ps_adv s1)
-        else if ps_kind s == TKArrow then
-          let s1 = ps_adv s in
-          let fnm = ps_lexeme s1 in
-          read_post (EPtrFieldGet cur fnm) (ps_adv s1)
-        else (cur, s)
-      in
-      read_post e0 st1
-  | EMAtom ->
-      match ps_peek st 0 with
-      | BTok TKInt _ iv _ _ _ -> (EInt iv, ps_adv st)
-      | BTok TKFloat _ _ fv _ _ -> (EFloat fv, ps_adv st)
-      | BTok TKInterpolated value _ _ _ _ ->
-          let n = str_len value in
-          let rec parts i start acc =
-            let literal stop = EString (str_sub value start (stop - start)) in
-            if i == n then EBin BConcat acc (literal n)
-            else if str_byte_at value i == 123 then
-              let rec close_at j depth in_str =
-                if j >= n then panic "unterminated interpolation"
-                else
-                  let b = str_byte_at value j in
-                  if in_str then
-                    if b == 92 then close_at (j + 2) depth true
-                    else if b == 34 then close_at (j + 1) depth false
-                    else close_at (j + 1) depth true
-                  else if b == 34 then close_at (j + 1) depth true
-                  else if b == 125 then
-                    if depth == 0 then j else close_at (j + 1) (depth - 1) false
-                  else close_at (j + 1) (if b == 123 then depth + 1 else depth) false
-              in
-              let j = close_at (i + 1) 0 false in
-              let toks = lex.lex_source_mode true (str_sub value (i + 1) (j - i - 1)) in
-              let (ex, ending) = parse_expr_mode EMExpr (PS toks 0 1 false 0 true TKEof) in
-              let _ = ps_expect TKEof "unexpected token in interpolation" ending in
-              parts (j + 1) (j + 1) (EBin BConcat (EBin BConcat acc (literal i)) (EApp (EVar "to_string") ex))
-            else parts (i + 1) start acc
-          in
-          (parts 0 0 (EString ""), ps_adv st)
-      | BTok TKString s _ _ _ _ -> (EString s, ps_adv st)
-      | BTok TKKwTrue _ _ _ _ _ -> (EBool true, ps_adv st)
-      | BTok TKKwFalse _ _ _ _ _ -> (EBool false, ps_adv st)
-      | BTok TKKwBreak _ _ _ _ _ -> (EBreak, ps_adv st)
-      | BTok TKKwContinue _ _ _ _ _ -> (EContinue, ps_adv st)
-      | BTok TKKwImport _ _ _ _ _ ->
-          let s0 = ps_adv st in
-          if ps_kind s0 == TKString then
-            let path_s = match ps_peek st 1 with | BTok _ s _ _ _ _ -> s in
-            (EImport path_s, ps_adv s0)
-          else if ps_kind s0 == TKLower || ps_kind s0 == TKUpper then
-            let rec read_mod s acc =
-              if ps_kind s == TKDot then
-                let sn = ps_adv s in
-                if ps_kind sn == TKLower || ps_kind sn == TKUpper then
-                  read_mod (ps_adv sn) (acc ++ "/" ++ ps_lexeme sn)
-                else panic "stage2 parse error: expected module segment after '.' in import"
-              else (EImport acc, s)
-            in
-            read_mod (ps_adv s0) (ps_lexeme s0)
-          else panic "stage2 parse error: expected module path string or dotted module name after 'import'"
-      | BTok TKLower name _ _ _ _ ->
-          let st1 = ps_adv st in
-          if ps_kind st1 == TKLBrace then
-            let st2 = ps_enter_delim (ps_adv st1) in
-            let rec read_fields s acc =
-              if ps_kind s == TKRBrace || ps_kind s == TKEof then
-                let (_, s_end) = ps_expect TKRBrace "expected '}' after struct literal" s in
-                (EStructLit name (list_rev acc), ps_leave_delim s_end)
-              else
-                let s0 = if ps_kind s == TKDot then ps_adv s else s in
-                let fnm = ps_lexeme s0 in
-                let (_, s_eq) = ps_expect TKEq "expected '=' in struct literal" (ps_adv s0) in
-                let (fv, s_v) = parse_expr_mode EMExpr s_eq in
-                let s_next =
-                  if ps_kind s_v == TKComma || ps_kind s_v == TKSemi then ps_adv s_v else s_v
-                in
-                read_fields s_next ((fnm, fv) :: acc)
-            in
-            read_fields st2 []
-          else (EVar name, st1)
-      | BTok TKUpper cname _ _ _ _ ->
-          let st1 = ps_adv st in
-          if ps_kind st1 == TKLBrace then
-            let st2 = ps_enter_delim (ps_adv st1) in
-            let rec read_fields s acc =
-              if ps_kind s == TKRBrace || ps_kind s == TKEof then
-                let (_, s_end) = ps_expect TKRBrace "expected '}' after struct literal" s in
-                (EStructLit cname (list_rev acc), ps_leave_delim s_end)
-              else
-                let s0 = if ps_kind s == TKDot then ps_adv s else s in
-                let fnm = ps_lexeme s0 in
-                let (_, s_eq) = ps_expect TKEq "expected '=' in struct literal" (ps_adv s0) in
-                let (fv, s_v) = parse_expr_mode EMExpr s_eq in
-                let s_next =
-                  if ps_kind s_v == TKComma || ps_kind s_v == TKSemi then ps_adv s_v else s_v
-                in
-                read_fields s_next ((fnm, fv) :: acc)
-            in
-            read_fields st2 []
-          else (ECtor cname, st1)
-      | BTok TKLParen _ _ _ _ _ ->
-          let st1 = ps_enter_delim (ps_adv st) in
-          if ps_kind st1 == TKRParen then (EUnit, ps_leave_delim (ps_adv st1))
-          else
-            let (first, st2) = parse_expr_mode EMSeq st1 in
-            if ps_kind st2 == TKColon then
-              let (te, st2b) = parse_type_mode TMTop (ps_adv st2) in
-              let (_, st3) = ps_expect TKRParen "expected ')' after type annotation" st2b in
-              (EAnnot first te, ps_leave_delim st3)
-            else if ps_kind st2 == TKComma then
-              let rec read_t s acc =
-                if ps_kind s == TKComma then
-                  let (e, s1) = parse_expr_mode EMSeq (ps_adv s) in
-                  read_t s1 (e :: acc)
-                else
-                  let (_, s2) = ps_expect TKRParen "expected ')'" s in
-                  (ETuple (list_rev acc), ps_leave_delim s2)
-              in
-              read_t st2 [first]
-            else
-              let (_, st3) = ps_expect TKRParen "expected ')'" st2 in
-              (first, ps_leave_delim st3)
-      | BTok TKLBracket _ _ _ _ _ ->
-          let st1 = ps_enter_delim (ps_adv st) in
-          if ps_kind st1 == TKRBracket then (EList [], ps_leave_delim (ps_adv st1))
-          else
-            let rec read_l s acc =
-              let (e, s1) = parse_expr_mode EMSeq s in
-              if ps_kind s1 == TKComma then read_l (ps_adv s1) (e :: acc)
-              else
-                let (_, s2) = ps_expect TKRBracket "expected ']'" s1 in
-                (EList (list_rev (e :: acc)), ps_leave_delim s2)
-            in
-            read_l st1 []
-      | BTok TKKwBegin _ _ _ _ _ ->
-          let st1 = ps_enter_delim (ps_adv st) in
-          let (e, st2) = parse_expr_mode EMSeq st1 in
-          let (_, st3) = ps_expect TKKwEnd "expected 'end'" st2 in
-          (e, ps_leave_delim st3)
-      | BTok _ lexeme _ _ _ _ ->
-          panic ("stage2 parse error: expected expression, got '" ++ lexeme ++ "'")
+let parse_expr_mode = func(mode, st):
+                          match (mode) with:
+                          | EMSeq ->
+                              val (left, st1) = parse_expr_mode(EMExpr, st);
+                              if (ps_kind(st1) == TKSemi):
+                                  val st2 = ps_adv(st1);
+                                  val (right, st3) = parse_expr_mode(EMSeq, st2);
+                                  return (EBin(BSeq, left, right), st3);
+                              else:
+                                  return (left, st1);
+                          | EMBlockOrExpr ->
+                              if (ps_starts_block(st)):
+                                  return parse_expr_mode(EMBlock(0), st);
+                              else:
+                                  return parse_expr_mode(EMExpr, st);
+                          | EMBlock(min_col) ->
+                              val s0 = if (ps_kind(st) == TKNewline): ps_adv(st) else: st;
+                              val (ind_tok, s1) = ps_expect(TKIndent, "expected indent in block", s0);
+                              val ind_col = match (ind_tok) with: | BTok(_, _, _, _, _, c) -> c;
+                              if (min_col > 0 && ind_col <= min_col):
+                                  panic("stage2 parse error: expected block indented relative to keyword column");
+                              let read_lines = func(s, acc):
+                                                   val sx = ps_skip_seps(s);
+                                                   if (ps_kind(sx) == TKDedent || ps_kind(sx) == TKEof):
+                                                       return (list_rev(acc), sx);
+                                                   else:
+                                                       val old_top = match (sx) with: | PS(_, tc, _, _, _, _, _) -> tc;
+                                                       val sl = ps_set_top(ps_col(sx), sx);
+                                                       if (binding_start(ps_kind(sl))):
+                                                           val is_var = ps_kind(sl) == TKKwVar;
+                                                           val st1 = ps_adv(sl);
+                                                           val is_rec0 = not(is_var) && ps_kind(st1) == TKKwRec;
+                                                           val st2 = if (is_rec0): ps_adv(st1) else: st1;
+                                                           val (pat, params, st3) =
+                                                               if (not(ps_strict(st2)) && not(is_var) && ps_kind(st2) == TKLower && ps_kind(ps_adv(st2)) != TKEq && ps_kind(ps_adv(st2)) != TKColon):
+                                                                   val fn_name = ps_lexeme(st2);
+                                                                   let read_ps = func(ps, pacc):
+                                                                                     if (ps_kind(ps) != TKEq && ps_kind(ps) != TKColon && ps_kind(ps) != TKEof):
+                                                                                         val (p, ps1) = parse_pat_mode(PMAtom, ps);
+                                                                                         return read_ps(ps1, p :: pacc);
+                                                                                     else:
+                                                                                         return (PVar(fn_name), list_rev(pacc), ps);
+                                                                   read_ps(ps_adv(st2), []);
+                                                               else:
+                                                                   val (p, s_p) = parse_pat_mode(PMTop, st2);
+                                                                   val (p2, s_p2) = parse_comma_pat_if_strict(ps_strict(sl), p, s_p);
+                                                                   (p2, [], s_p2);
+                                                           val (ret_ann, st3b) =
+                                                               if (ps_kind(st3) == TKColon && not(ps_starts_block(ps_adv(st3)))):
+                                                                   val (rt, s_rt) = parse_type_mode(TMTop, ps_adv(st3));
+                                                                   (Some(rt), s_rt);
+                                                               else:
+                                                                   (None, st3);
+                                                           val (_, st4) =
+                                                               if (ps_kind(st3b) == TKEq || (not(ps_strict(st3b)) && ps_kind(st3b) == TKColon)):
+                                                                   (ps_peek(st3b, 0), ps_adv(st3b));
+                                                               else:
+                                                                   ps_expect(TKEq, "expected '=' in block let", st3b);
+                                                           check_binding(sl, pat, st4);
+                                                           val (raw_val0, st5a) = parse_expr_mode(EMBlockOrExpr, st4);
+                                                           val (raw_val, st5) =
+                                                               if (ps_strict(sl) && ps_kind(sl) != TKKwLet && ps_kind(st5a) == TKComma):
+                                                                   let read_vals = func(vs, vacc):
+                                                                                       if (ps_kind(vs) == TKComma):
+                                                                                           val (v1, vs1) = parse_expr_mode(EMExpr, ps_adv(vs));
+                                                                                           return read_vals(vs1, v1 :: vacc);
+                                                                                       else:
+                                                                                           return (ETuple(list_rev(vacc)), vs);
+                                                                   read_vals(st5a, [raw_val0]);
+                                                               else:
+                                                                   (raw_val0, st5a);
+                                                           val ann_val = annotate_binding(sl, st4, ret_ann, raw_val);
+                                                           val is_rec = is_rec0 || (ps_strict(sl) && ps_kind(sl) == TKKwLet && ps_kind(st4) == TKKwFunc);
+                                                           val val_e = if (is_empty(params)): ann_val else: wrap_params(params, ann_val);
+                                                           val item_kind = if (is_var): 3 else: 0;
+                                                           if (not(ps_strict(sl)) && not(is_var) && (ps_kind(st5) == TKKwIn || (ps_kind(st5) == TKNewline && ps_kind(ps_adv(st5)) == TKKwIn))):
+                                                               val s_in = if (ps_kind(st5) == TKNewline): ps_adv(ps_adv(st5)) else: ps_adv(st5);
+                                                               val s_in2 = if (ps_kind(s_in) == TKNewline && not(ps_starts_block(s_in))): ps_adv(s_in) else: s_in;
+                                                               val (ebody, st6) = parse_expr_mode(EMBlockOrExpr, s_in2);
+                                                               return read_lines(ps_set_top(old_top, st6), (2, false, PWild, ELet(is_rec, pat, val_e, ebody)) :: acc);
+                                                           else:
+                                                               return read_lines(ps_set_top(old_top, finish_statement(st5)), (item_kind, is_rec, pat, val_e) :: acc);
+                                                       else if (ps_kind(sl) == TKKwDefer):
+                                                           val st1 = ps_adv(sl);
+                                                           val st2 = if (ps_kind(st1) == TKColon || ps_kind(st1) == TKEq): ps_adv(st1) else: st1;
+                                                           val (act, st3) = parse_expr_mode(EMBlockOrExpr, st2);
+                                                           return read_lines(ps_set_top(old_top, finish_statement(st3)), (1, false, PWild, act) :: acc);
+                                                       else:
+                                                           val (lhs, st1) = parse_expr_mode(EMExpr, sl);
+                                                           val (item_e, st2) =
+                                                               if (ps_kind(st1) == TKEq):
+                                                                   val (rhs, s_r) = parse_expr_mode(EMBlockOrExpr, ps_adv(st1));
+                                                                   val assign_e =
+                                                                       match (lhs) with:
+                                                                       | EVar(nm) -> EAssign(nm, rhs)
+                                                                       | EFieldGet(obj, fld) -> EFieldSet(obj, fld, rhs)
+                                                                       | EPtrFieldGet(ptr, fld) -> EPtrFieldSet(ptr, fld, rhs)
+                                                                       | EUnary(UDeref, ptr) -> EDerefSet(ptr, rhs)
+                                                                       | _ -> panic("stage2 parse error: invalid assignment target");
+                                                                   (assign_e, s_r);
+                                                               else:
+                                                                   (lhs, st1);
+                                                           return read_lines(ps_set_top(old_top, finish_statement(st2)), (2, false, PWild, item_e) :: acc);
+                              val (items, s_end) = read_lines(s1, []);
+                              val (_, s_done) = ps_expect(TKDedent, "expected dedent after block", s_end);
+                              if (ps_strict(st)):
+                                  val nitems = list_len(items);
+                                  let check_opens = func(idx):
+                                                        if (idx >= nitems):
+                                                            return ();
+                                                        else:
+                                                            val (kind, _, pat, ex) = list_nth(items, idx);
+                                                            val okind = open_kind_of_expr(ex);
+                                                            if (okind > 0):
+                                                                if (kind == 2):
+                                                                    return panic("stage2 parse error: opened file/folder must be bound and immediately closed with 'defer'");
+                                                                else:
+                                                                    val vname =
+                                                                        match (pat) with:
+                                                                        | PVar(nm) -> nm
+                                                                        | _ -> panic("stage2 parse error: opened file/folder must be bound to a variable name");
+                                                                    if (idx + 1 >= nitems):
+                                                                        return panic("stage2 parse error: expected 'defer' closing '" ++ vname ++ "' right after opening file/folder");
+                                                                    else:
+                                                                        val (nkind, _, _, nex) = list_nth(items, idx + 1);
+                                                                        if (nkind != 1 || not(is_close_defer_for(okind, vname, nex))):
+                                                                            return panic("stage2 parse error: expected 'defer' closing '" ++ vname ++ "' right after opening file/folder");
+                                                                        else:
+                                                                            return check_opens(idx + 2);
+                                                            else:
+                                                                return check_opens(idx + 1);
+                                  check_opens(0);
+                              let fold_items = func(i):
+                                                   if (i >= list_len(items)):
+                                                       return EUnit;
+                                                   else:
+                                                       val (kind, is_rec, pat, ex) = list_nth(items, i);
+                                                       val is_last = i + 1 == list_len(items);
+                                                       if (kind == 0):
+                                                           val rest = if (is_last): EUnit else: fold_items(i + 1);
+                                                           return ELet(is_rec, pat, ex, rest);
+                                                       else if (kind == 3):
+                                                           val rest = if (is_last): EUnit else: fold_items(i + 1);
+                                                           return EVarBind(pat, ex, rest);
+                                                       else if (kind == 1):
+                                                           val rest = if (is_last): EUnit else: fold_items(i + 1);
+                                                           return EScopeDefer(ex, rest);
+                                                       else:
+                                                           if (is_last):
+                                                               return ex;
+                                                           else:
+                                                               return EBin(BSeq, ex, fold_items(i + 1));
+                              return (fold_items(0), s_done);
+                          | EMExpr ->
+                              val k = ps_kind(st);
+                              if (k == TKKwReturn):
+                                  val next = ps_adv(st);
+                                  if (ps_kind(next) == TKSemi || ps_kind(next) == TKDedent || ps_kind(next) == TKNewline):
+                                      return (EReturn(EUnit), next);
+                                  else:
+                                      val (value, ending) = parse_expr_mode(EMExpr, next);
+                                      return (EReturn(value), ending);
+                              else if (k == TKKwLet && not(ps_strict(st))):
+                                  return parse_expr_mode(EMLet, st);
+                              else if (k == TKKwFunc):
+                                  return parse_expr_mode(EMFunc, st);
+                              else if (k == TKKwIf):
+                                  return parse_expr_mode(EMIf, st);
+                              else if (k == TKKwMatch):
+                                  return parse_expr_mode(EMMatch, st);
+                              else if (k == TKKwWhile):
+                                  return parse_expr_mode(EMWhile, st);
+                              else if (k == TKKwFor):
+                                  return parse_expr_mode(EMFor, st);
+                              else if (k == TKKwForEach):
+                                  return parse_expr_mode(EMForEach, st);
+                              else:
+                                  return parse_expr_mode(EMBin(1), st);
+                          | EMLet ->
+                              val st1 = ps_adv(st);
+                              val is_rec = ps_kind(st1) == TKKwRec;
+                              val st2 = if (is_rec): ps_adv(st1) else: st1;
+                              val (pat, params, st3) =
+                                  if (ps_kind(st2) == TKLower && ps_kind(ps_adv(st2)) != TKEq):
+                                      val fn_name = ps_lexeme(st2);
+                                      let read_ps = func(s, acc):
+                                                        if (ps_kind(s) != TKEq && ps_kind(s) != TKEof):
+                                                            val (p, s1) = parse_pat_mode(PMAtom, s);
+                                                            return read_ps(s1, p :: acc);
+                                                        else:
+                                                            return (PVar(fn_name), list_rev(acc), s);
+                                      read_ps(ps_adv(st2), []);
+                                  else:
+                                      val (p, s1) = parse_pat_mode(PMTop, st2);
+                                      (p, [], s1);
+                              val (_, st4) = ps_expect(TKEq, "expected '=' in let", st3);
+                              val (raw_val, st5) = parse_expr_mode(EMBlockOrExpr, st4);
+                              val val_e = if (is_empty(params)): raw_val else: wrap_params(params, raw_val);
+                              val st5n = if (ps_kind(st5) == TKNewline && ps_kind(ps_adv(st5)) == TKKwIn): ps_adv(st5) else: st5;
+                              val (_, st6) = ps_expect(TKKwIn, "expected 'in' in let expression", st5n);
+                              val st6n = if (ps_kind(st6) == TKNewline && not(ps_starts_block(st6))): ps_adv(st6) else: st6;
+                              val (body, st7) = parse_expr_mode(EMBlockOrExpr, st6n);
+                              return (ELet(is_rec, pat, val_e, body), st7);
+                          | EMFunc ->
+                              val kw_col = ps_col(st);
+                              val st1 = ps_adv(st);
+                              val (params, param_anns, st2) =
+                                  if (ps_kind(st1) == TKLParen && ps_kind(ps_adv(st1)) == TKRParen):
+                                      ([PUnit], [Some(TECon("Unit", []))], ps_adv(ps_adv(st1)));
+                                  else if (ps_kind(st1) == TKLParen):
+                                      val s_in = ps_enter_delim(ps_adv(st1));
+                                      let scan_has_colon = func(s, depth):
+                                                               val k = ps_kind(s);
+                                                               if (k == TKEof || depth == 0):
+                                                                   return (false, ps_kind(s) == TKColon || ps_kind(s) == TKEq);
+                                                               else if (k == TKLParen):
+                                                                   return scan_has_colon(ps_adv(s), depth + 1);
+                                                               else if (k == TKRParen):
+                                                                   if (depth == 1):
+                                                                       val s_after = ps_adv(s);
+                                                                       val after = ps_kind(s_after);
+                                                                       val is_ret_arrow =
+                                                                           if (after == TKArrow && not(ps_starts_block(ps_adv(s_after)))):
+                                                                               match (try_type_mode(TMTop, ps_adv(s_after))) with:
+                                                                               | Some((_, s_rt)) -> ps_kind(s_rt) == TKColon || ps_kind(s_rt) == TKEq || ps_starts_block(s_rt)
+                                                                               | None -> false;
+                                                                           else:
+                                                                               false;
+                                                                       return (false, after == TKColon || after == TKEq || is_ret_arrow);
+                                                                   else:
+                                                                       return scan_has_colon(ps_adv(s), depth - 1);
+                                                               else if (depth == 1 && k == TKColon):
+                                                                   return (true, true);
+                                                               else:
+                                                                   return scan_has_colon(ps_adv(s), depth);
+                                      val (has_c, is_plist) = scan_has_colon(s_in, 1);
+                                      if (has_c || is_plist):
+                                          let read_pl = func(s, pacc, tacc):
+                                                            val (p, s1) = parse_pat_mode(PMTop, s);
+                                                            val (ann, s2) =
+                                                                if (ps_kind(s1) == TKColon):
+                                                                    val (te, sx) = parse_type_mode(TMTop, ps_adv(s1));
+                                                                    (Some(te), sx);
+                                                                else:
+                                                                    (None, s1);
+                                                            if (ps_kind(s2) == TKComma):
+                                                                return read_pl(ps_adv(s2), p :: pacc, ann :: tacc);
+                                                            else:
+                                                                val (_, s3) = ps_expect(TKRParen, "expected ')' after params", s2);
+                                                                return (list_rev(p :: pacc), list_rev(ann :: tacc), ps_leave_delim(s3));
+                                          read_pl(s_in, [], []);
+                                      else:
+                                          let read_ps = func(s, acc):
+                                                            if (ps_kind(s) != TKArrow && ps_kind(s) != TKEq && ps_kind(s) != TKColon && ps_kind(s) != TKEof):
+                                                                val (p, s1) = parse_pat_mode(PMAtom, s);
+                                                                return read_ps(s1, p :: acc);
+                                                            else:
+                                                                return (list_rev(acc), [], s);
+                                          read_ps(st1, []);
+                                  else:
+                                      let read_ps = func(s, acc):
+                                                        if (ps_kind(s) != TKArrow && ps_kind(s) != TKEq && ps_kind(s) != TKColon && ps_kind(s) != TKEof):
+                                                            val (p, s1) = parse_pat_mode(PMAtom, s);
+                                                            return read_ps(s1, p :: acc);
+                                                        else:
+                                                            return (list_rev(acc), [], s);
+                                      read_ps(st1, []);
+                              if (ps_strict(st)):
+                                  if (ps_kind(st2) == TKArrow):
+                                      val (_, end_ty) = parse_type_mode(TMTop, ps_adv(st2));
+                                      val (_, _) = ps_expect(TKColon, "expected ':' after function signature", end_ty);
+                                  else:
+                                      val (_, _) = ps_expect(TKColon, "expected ':' or '->' after function parameters", st2);
+                              val (ret_ann, st3) =
+                                  if (ps_kind(st2) == TKArrow):
+                                      val after_arrow = ps_adv(st2);
+                                      if (ps_starts_block(after_arrow)):
+                                          (None, after_arrow);
+                                      else:
+                                          match (try_type_mode(TMTop, after_arrow)) with:
+                                          | Some((rt, s_rt)) ->
+                                              if (ps_kind(s_rt) == TKColon || ps_kind(s_rt) == TKEq):
+                                                  (Some(rt), ps_adv(s_rt));
+                                              else if (ps_starts_block(s_rt)):
+                                                  (Some(rt), s_rt);
+                                              else:
+                                                  (None, after_arrow);
+                                          | None -> (None, after_arrow);
+                                  else if (ps_kind(st2) == TKColon || ps_kind(st2) == TKEq):
+                                      (None, ps_adv(st2));
+                                  else:
+                                      (None, st2);
+                              val (raw_body, st4) =
+                                  if (ps_starts_block(st3)):
+                                      parse_expr_mode(EMBlock(kw_col), st3);
+                                  else:
+                                      parse_expr_mode(EMExpr, st3);
+                              val body0 = match (ret_ann) with: | None -> raw_body | Some(rt) -> EAnnot(raw_body, rt);
+                              return (wrap_params_ann(params, param_anns, body0), st4);
+                          | EMIf ->
+                              let parse_if_at = func(align_col, s_if):
+                                                    val st1 = ps_adv(s_if);
+                                                    val (cond, st2) =
+                                                        if (ps_strict(s_if)):
+                                                            val (_, sc0) = ps_expect(TKLParen, "expected '(' after 'if'", st1);
+                                                            val (c_e, sc1) = parse_expr_mode(EMExpr, ps_enter_delim(sc0));
+                                                            val (_, sc2) = ps_expect(TKRParen, "expected ')' after if condition", sc1);
+                                                            (c_e, ps_leave_delim(sc2));
+                                                        else:
+                                                            parse_expr_mode(EMExpr, st1);
+                                                    if (ps_strict(s_if) && ps_kind(st2) != TKColon):
+                                                        panic("expected ':' after if condition");
+                                                    val st3 =
+                                                        if (ps_kind(st2) == TKKwThen || ps_kind(st2) == TKEq || ps_kind(st2) == TKColon):
+                                                            ps_adv(st2);
+                                                        else if (ps_starts_block(st2)):
+                                                            st2;
+                                                        else:
+                                                            panic("stage2 parse error: expected 'then', '=', ':', or indented block");
+                                                    val (t_br, st4) =
+                                                        if (ps_strict(s_if)):
+                                                            if (ps_starts_block(st3)):
+                                                                parse_expr_mode(EMBlock(align_col), st3);
+                                                            else:
+                                                                parse_expr_mode(EMExpr, st3);
+                                                        else:
+                                                            parse_expr_mode(EMBlockOrExpr, st3);
+                                                    val st4s = if (ps_strict(s_if) && ps_kind(st4) == TKSemi): ps_adv(st4) else: st4;
+                                                    val on_newline = ps_kind(st4s) == TKNewline && ps_kind(ps_adv(st4s)) == TKKwElse;
+                                                    val st4n = if (on_newline): ps_adv(st4s) else: st4s;
+                                                    if (ps_kind(st4n) == TKKwElse):
+                                                        if (ps_strict(s_if) && on_newline && ps_col(st4n) != align_col):
+                                                            panic("else must align with if");
+                                                        val st5 = ps_adv(st4n);
+                                                        if (ps_strict(s_if) && ps_kind(st5) == TKKwIf):
+                                                            val next_align = if (on_newline): ps_col(st4n) else: align_col;
+                                                            val (e_br, st6) = parse_if_at(next_align, st5);
+                                                            return (EIf(cond, t_br, e_br), st6);
+                                                        else:
+                                                            if (ps_strict(s_if) && ps_kind(st5) != TKColon):
+                                                                panic("expected ':' after else");
+                                                            val st5b = if (ps_kind(st5) == TKEq || ps_kind(st5) == TKColon): ps_adv(st5) else: st5;
+                                                            val (e_br, st6) =
+                                                                if (ps_strict(s_if)):
+                                                                    if (ps_starts_block(st5b)):
+                                                                        parse_expr_mode(EMBlock(if (on_newline): ps_col(st4n) else: align_col), st5b);
+                                                                    else:
+                                                                        parse_expr_mode(EMExpr, st5b);
+                                                                else:
+                                                                    parse_expr_mode(EMBlockOrExpr, st5b);
+                                                            return (EIf(cond, t_br, e_br), st6);
+                                                    else:
+                                                        return (EIf(cond, t_br, EUnit), st4);
+                              return parse_if_at(ps_col(st), st);
+                          | EMWhile ->
+                              val st1 = ps_adv(st);
+                              val (cond, st2) =
+                                  if (ps_strict(st)):
+                                      val (_, sc0) = ps_expect(TKLParen, "expected '(' after 'while'", st1);
+                                      val (c_e, sc1) = parse_expr_mode(EMExpr, ps_enter_delim(sc0));
+                                      val (_, sc2) = ps_expect(TKRParen, "expected ')' after while condition", sc1);
+                                      (c_e, ps_leave_delim(sc2));
+                                  else:
+                                      parse_expr_mode(EMExpr, st1);
+                              if (ps_strict(st) && ps_kind(st2) != TKColon):
+                                  panic("expected ':' after while condition");
+                              val st3 = if (ps_kind(st2) == TKEq || ps_kind(st2) == TKColon): ps_adv(st2) else: st2;
+                              val (body, st4) = parse_expr_mode(if (ps_strict(st)): EMBlock(ps_col(st)) else: EMBlockOrExpr, st3);
+                              return (EWhile(cond, body), st4);
+                          | EMForEach ->
+                              val st1 = ps_adv(st);
+                              val (has_p, s_in) =
+                                  if (ps_kind(st1) == TKLParen):
+                                      (true, ps_enter_delim(ps_adv(st1)));
+                                  else if (ps_strict(st)):
+                                      panic("expected '(' after 'foreach'");
+                                  else:
+                                      (false, st1);
+                              val (pat, st3) = parse_pat_mode(PMTop, s_in);
+                              val (_, st4) = ps_expect(TKKwIn, "expected 'in' in foreach", st3);
+                              val (col_e, st5) = parse_expr_mode(EMExpr, st4);
+                              val st5b =
+                                  if (has_p):
+                                      val (_, srp) = ps_expect(TKRParen, "expected ')' after foreach header", st5);
+                                      ps_leave_delim(srp);
+                                  else:
+                                      st5;
+                              if (ps_strict(st) && ps_kind(st5b) != TKColon):
+                                  panic("expected ':' after foreach");
+                              val st6 = if (ps_kind(st5b) == TKEq || ps_kind(st5b) == TKColon): ps_adv(st5b) else: st5b;
+                              val (body, st7) = parse_expr_mode(if (ps_strict(st)): EMBlock(ps_col(st)) else: EMBlockOrExpr, st6);
+                              return (EForEach(pat, col_e, body), st7);
+                          | EMFor ->
+                              val st1 = ps_adv(st);
+                              if (ps_kind(st1) == TKLParen):
+                                  val s_in = ps_enter_delim(ps_adv(st1));
+                                  val (init_kind, init_pat, init_e, s_after_init) =
+                                      if (ps_kind(s_in) == TKSemi):
+                                          (0, PWild, EUnit, s_in);
+                                      else if (ps_kind(s_in) == TKKwVar):
+                                          val (vp, sv1) = parse_pat_mode(PMTop, ps_adv(s_in));
+                                          val (_, sv2) = ps_expect(TKEq, "expected '=' in for var init", sv1);
+                                          val (ve, sv3) = parse_expr_mode(EMExpr, sv2);
+                                          (1, vp, ve, sv3);
+                                      else:
+                                          val (lhs, sa1) = parse_expr_mode(EMExpr, s_in);
+                                          if (ps_kind(sa1) == TKEq):
+                                              val (rhs, sa2) = parse_expr_mode(EMExpr, ps_adv(sa1));
+                                              val ae =
+                                                  match (lhs) with:
+                                                  | EVar(nm) -> EAssign(nm, rhs)
+                                                  | EFieldGet(obj, fld) -> EFieldSet(obj, fld, rhs)
+                                                  | EPtrFieldGet(ptr, fld) -> EPtrFieldSet(ptr, fld, rhs)
+                                                  | EUnary(UDeref, ptr) -> EDerefSet(ptr, rhs)
+                                                  | _ -> panic("stage2 parse error: invalid assignment target in for");
+                                              (2, PWild, ae, sa2);
+                                          else:
+                                              (2, PWild, lhs, sa1);
+                                  val (_, s_c0) = ps_expect(TKSemi, "expected ';' after for initializer", s_after_init);
+                                  val (cond_e, s_c1) =
+                                      if (ps_kind(s_c0) == TKSemi):
+                                          (EBool(true), s_c0);
+                                      else:
+                                          parse_expr_mode(EMExpr, s_c0);
+                                  val (_, s_u0) = ps_expect(TKSemi, "expected ';' after for condition", s_c1);
+                                  val (has_step, step_e, s_u1) =
+                                      if (ps_kind(s_u0) == TKRParen):
+                                          (false, EUnit, s_u0);
+                                      else:
+                                          val (lhs, su1) = parse_expr_mode(EMExpr, s_u0);
+                                          if (ps_kind(su1) == TKEq):
+                                              val (rhs, su2) = parse_expr_mode(EMExpr, ps_adv(su1));
+                                              val ae =
+                                                  match (lhs) with:
+                                                  | EVar(nm) -> EAssign(nm, rhs)
+                                                  | EFieldGet(obj, fld) -> EFieldSet(obj, fld, rhs)
+                                                  | EPtrFieldGet(ptr, fld) -> EPtrFieldSet(ptr, fld, rhs)
+                                                  | EUnary(UDeref, ptr) -> EDerefSet(ptr, rhs)
+                                                  | _ -> panic("stage2 parse error: invalid assignment target in for step");
+                                              (true, ae, su2);
+                                          else:
+                                              (true, lhs, su1);
+                                  val (_, s_rp) = ps_expect(TKRParen, "expected ')' after for header", s_u1);
+                                  val s_hdr_end = ps_leave_delim(s_rp);
+                                  if (ps_strict(st) && ps_kind(s_hdr_end) != TKColon):
+                                      panic("expected ':' after for(...)");
+                                  val s_body_start = if (ps_kind(s_hdr_end) == TKEq || ps_kind(s_hdr_end) == TKColon): ps_adv(s_hdr_end) else: s_hdr_end;
+                                  val (body, s_end) = parse_expr_mode(if (ps_strict(st)): EMBlock(ps_col(st)) else: EMBlockOrExpr, s_body_start);
+                                  val loop_body = if (has_step): EBin(BSeq, body, step_e) else: body;
+                                  val w = EWhile(cond_e, loop_body);
+                                  val res =
+                                      if (init_kind == 1):
+                                          EVarBind(init_pat, init_e, w);
+                                      else if (init_kind == 2):
+                                          EBin(BSeq, init_e, w);
+                                      else:
+                                          w;
+                                  return (res, s_end);
+                              else if (not(ps_strict(st))):
+                                  val (_, st2) = ps_expect(TKKwEach, "expected 'each' after 'for'", st1);
+                                  val (pat, st3) = parse_pat_mode(PMTop, st2);
+                                  val (_, st4) = ps_expect(TKKwIn, "expected 'in' in for each", st3);
+                                  val (col_e, st5) = parse_expr_mode(EMExpr, st4);
+                                  val st6 = if (ps_kind(st5) == TKEq || ps_kind(st5) == TKColon): ps_adv(st5) else: st5;
+                                  val (body, st7) = parse_expr_mode(EMBlockOrExpr, st6);
+                                  return (EForEach(pat, col_e, body), st7);
+                              else:
+                                  return panic("expected '(' after 'for' (or use 'foreach (...)')");
+                          | EMMatch ->
+                              val st1 = ps_adv(st);
+                              val (scrut, st2) =
+                                  if (ps_strict(st)):
+                                      val (_, sc0) = ps_expect(TKLParen, "expected '(' after 'match'", st1);
+                                      val (sc_e, sc1) = parse_expr_mode(EMExpr, ps_enter_delim(sc0));
+                                      val (_, sc2) = ps_expect(TKRParen, "expected ')' after match expression", sc1);
+                                      (sc_e, ps_leave_delim(sc2));
+                                  else:
+                                      parse_expr_mode(EMExpr, st1);
+                              val st3a =
+                                  if (ps_kind(st2) == TKKwWith || ps_kind(st2) == TKEq || ps_kind(st2) == TKColon):
+                                      ps_adv(st2);
+                                  else:
+                                      panic("stage2 parse error: expected 'with', '=', or ':'");
+                              val st3 = if (ps_kind(st2) == TKKwWith && ps_kind(st3a) == TKColon): ps_adv(st3a) else: st3a;
+                              val (has_ind, st3b) =
+                                  if (ps_starts_block(st3)):
+                                      val sx = if (ps_kind(st3) == TKNewline): ps_adv(st3) else: st3;
+                                      val (_, si) = ps_expect(TKIndent, "expected indent in match", sx);
+                                      (true, si);
+                                  else:
+                                      (false, if (ps_kind(st3) == TKNewline): ps_adv(st3) else: st3);
+                              val st4 = if (ps_kind(st3b) == TKPipe): ps_adv(st3b) else: st3b;
+                              let read_arms = func(s, acc):
+                                                  val (p, s1) = parse_pat_mode(PMTop, s);
+                                                  val (_, s2) = ps_expect(TKArrow, "expected '->' in match arm", s1);
+                                                  val (old_sp, old_md) = match (s2) with: | PS(_, _, _, sp, md, _, _) -> (sp, md);
+                                                  val (b, s3) = parse_expr_mode(EMBlockOrExpr, ps_set_pipe_stop(true, s2));
+                                                  val s3r0 = ps_restore_pipe_stop(old_sp, old_md, s3);
+                                                  val s3r = if (ps_strict(s3r0) && ps_kind(s3r0) == TKSemi && ((ps_kind(ps_adv(s3r0)) == TKNewline && ps_kind(ps_adv(ps_adv(s3r0))) == TKPipe) || ps_kind(ps_adv(s3r0)) == TKPipe)): ps_adv(s3r0) else: s3r0;
+                                                  if (ps_kind(s3r) == TKPipe):
+                                                      return read_arms(ps_adv(s3r), (p, b) :: acc);
+                                                  else if (ps_kind(s3r) == TKNewline && ps_kind(ps_adv(s3r)) == TKPipe):
+                                                      return read_arms(ps_adv(ps_adv(s3r)), (p, b) :: acc);
+                                                  else:
+                                                      return (list_rev((p, b) :: acc), s3r);
+                              val (arms, st5) = read_arms(st4, []);
+                              val st6 =
+                                  if (has_ind):
+                                      val sx = if (ps_kind(st5) == TKNewline): ps_adv(st5) else: st5;
+                                      val (_, sd) = ps_expect(TKDedent, "expected dedent after match", sx);
+                                      sd;
+                                  else:
+                                      st5;
+                              return (EMatch(scrut, arms), st6);
+                          | EMBin(min_prec) ->
+                              val (lhs0, st1) = parse_expr_mode(EMUnary, st);
+                              let climb = func(lhs, s0):
+                                              val s = if (ps_kind(s0) == TKNewline && ps_kind(ps_adv(s0)) == TKPipeGt): ps_adv(s0) else: s0;
+                                              val (ok, op, prec, rassoc) = bin_op_info(ps_kind(s));
+                                              val blocked_pipe = ps_kind(s) == TKPipe && ps_should_stop_pipe(s);
+                                              if (not(ok) || prec < min_prec || blocked_pipe):
+                                                  return (lhs, s0);
+                                              else:
+                                                  val next_min = if (rassoc): prec else: prec + 1;
+                                                  val s_after = ps_adv(s);
+                                                  val k_rhs = ps_kind(s_after);
+                                                  val (rhs, s1) =
+                                                      if (op == BPipe && (k_rhs == TKKwFunc || k_rhs == TKKwIf || k_rhs == TKKwLet || k_rhs == TKKwMatch)):
+                                                          parse_expr_mode(EMExpr, s_after);
+                                                      else:
+                                                          parse_expr_mode(EMBin(next_min), s_after);
+                                                  return climb(EBin(op, lhs, rhs), s1);
+                              return climb(lhs0, st1);
+                          | EMUnary ->
+                              val k = ps_kind(st);
+                              if (k == TKMinus):
+                                  val (e, st1) = parse_expr_mode(EMUnary, ps_adv(st));
+                                  return (EUnary(UNegInt, e), st1);
+                              else if (k == TKMinusDot):
+                                  val (e, st1) = parse_expr_mode(EMUnary, ps_adv(st));
+                                  return (EUnary(UNegFloat, e), st1);
+                              else if (k == TKTilde):
+                                  val (e, st1) = parse_expr_mode(EMUnary, ps_adv(st));
+                                  return (EUnary(UBitNot, e), st1);
+                              else if (k == TKBang):
+                                  val (e, st1) = parse_expr_mode(EMUnary, ps_adv(st));
+                                  return (EUnary(ULogicalNot, e), st1);
+                              else if (k == TKStar):
+                                  val (e, st1) = parse_expr_mode(EMUnary, ps_adv(st));
+                                  return (EUnary(UDeref, e), st1);
+                              else if (k == TKAmp):
+                                  val (e, st1) = parse_expr_mode(EMUnary, ps_adv(st));
+                                  return (EUnary(UAddrOf, e), st1);
+                              else if (k == TKKwNew):
+                                  val s_after = ps_adv(st);
+                                  if (ps_strict(st) && ps_kind(s_after) != TKLParen):
+                                      panic("stage2 parse error: new requires ()");
+                                  val (e, st1) = parse_expr_mode(EMUnary, s_after);
+                                  return (ENew(e), st1);
+                              else if (k == TKKwClose):
+                                  val (e, st1) = parse_expr_mode(EMUnary, ps_adv(st));
+                                  return (EClose(e), st1);
+                              else:
+                                  return parse_expr_mode(EMApp, st);
+                          | EMApp ->
+                              if (ps_strict(st)):
+                                  return parse_expr_mode(EMPostfix, st);
+                              else:
+                                  val (fn0, st1) = parse_expr_mode(EMPostfix, st);
+                                  let read_args = func(fn_e, s):
+                                                      val can_cont =
+                                                          match (s) with:
+                                                          | PS(_, top_col, delim, _, _, _, _) -> delim > 0 || ps_col(s) > top_col;
+                                                      if (can_cont && starts_atom_kind(ps_kind(s))):
+                                                          val (arg, s1) = parse_expr_mode(EMPostfix, s);
+                                                          return read_args(EApp(fn_e, arg), s1);
+                                                      else:
+                                                          return (fn_e, s);
+                                  return read_args(fn0, st1);
+                          | EMPostfix ->
+                              val (e0, st1) = parse_expr_mode(EMAtom, st);
+                              let read_post = func(cur, s):
+                                                  if (ps_strict(s) && ps_kind(s) == TKLBracket):
+                                                      val (idx, ending) = parse_expr_mode(EMExpr, ps_enter_delim(ps_adv(s)));
+                                                      val (_, next) = ps_expect(TKRBracket, "expected ']' after index", ending);
+                                                      return read_post(EApp(EApp(EVar("list_nth"), cur), idx), ps_leave_delim(next));
+                                                  else if (ps_strict(s) && ps_kind(s) == TKLParen):
+                                                      val args = ps_enter_delim(ps_adv(s));
+                                                      let call = func(fn, pos):
+                                                                     val (arg, ending) = parse_expr_mode(EMExpr, pos);
+                                                                     val applied = EApp(fn, arg);
+                                                                     if (ps_kind(ending) == TKComma):
+                                                                         return call(applied, ps_adv(ending));
+                                                                     else:
+                                                                         val (_, next) = ps_expect(TKRParen, "expected ')' after arguments", ending);
+                                                                         return read_post(applied, ps_leave_delim(next));
+                                                      if (ps_kind(args) == TKRParen):
+                                                          return read_post(EApp(cur, EUnit), ps_leave_delim(ps_adv(args)));
+                                                      else:
+                                                          return call(cur, args);
+                                                  else if (ps_kind(s) == TKDot):
+                                                      val s1 = ps_adv(s);
+                                                      val fnm = ps_lexeme(s1);
+                                                      val s_after = ps_adv(s1);
+                                                      if (ps_strict(s) && fnm == "close" && ps_kind(s_after) == TKLParen):
+                                                          val s_in = ps_enter_delim(ps_adv(s_after));
+                                                          val (_, s_rp) = ps_expect(TKRParen, "expected ')' after .close(", s_in);
+                                                          return read_post(EClose(cur), ps_leave_delim(s_rp));
+                                                      else if (ps_strict(s) && fnm == "len"):
+                                                          val s_next =
+                                                              if (ps_kind(s_after) == TKLParen):
+                                                                  val s_in = ps_enter_delim(ps_adv(s_after));
+                                                                  val (_, s_rp) = ps_expect(TKRParen, "expected ')' after .len(", s_in);
+                                                                  ps_leave_delim(s_rp);
+                                                              else:
+                                                                  s_after;
+                                                          return read_post(EApp(EVar("list_len"), cur), s_next);
+                                                      else if (ps_strict(s) && fnm == "i32"):
+                                                          val s_next =
+                                                              if (ps_kind(s_after) == TKLParen):
+                                                                  val s_in = ps_enter_delim(ps_adv(s_after));
+                                                                  val (_, s_rp) = ps_expect(TKRParen, "expected ')' after .i32(", s_in);
+                                                                  ps_leave_delim(s_rp);
+                                                              else:
+                                                                  s_after;
+                                                          return read_post(EToI32(cur), s_next);
+                                                      else:
+                                                          return read_post(EFieldGet(cur, fnm), s_after);
+                                                  else if (ps_kind(s) == TKArrow):
+                                                      val s1 = ps_adv(s);
+                                                      val fnm = ps_lexeme(s1);
+                                                      return read_post(EPtrFieldGet(cur, fnm), ps_adv(s1));
+                                                  else:
+                                                      return (cur, s);
+                              return read_post(e0, st1);
+                          | EMAtom ->
+                              match (ps_peek(st, 0)) with:
+                              | BTok(TKInt, _, iv, _, _, _) -> return (EInt(iv), ps_adv(st));
+                              | BTok(TKFloat, _, _, fv, _, _) -> return (EFloat(fv), ps_adv(st));
+                              | BTok(TKInterpolated, value, _, _, _, _) ->
+                                  val n = str_len(value);
+                                  let parts = func(i, start, acc):
+                                                  let literal = func(stop): return EString(str_sub(value, start, stop - start));
+                                                  if (i == n):
+                                                      return EBin(BConcat, acc, literal(n));
+                                                  else if (str_byte_at(value, i) == 123):
+                                                      let close_at = func(j, depth, in_str):
+                                                                         if (j >= n):
+                                                                             return panic("unterminated interpolation");
+                                                                         else:
+                                                                             val b = str_byte_at(value, j);
+                                                                             if (in_str):
+                                                                                 if (b == 92):
+                                                                                     return close_at(j + 2, depth, true);
+                                                                                 else if (b == 34):
+                                                                                     return close_at(j + 1, depth, false);
+                                                                                 else:
+                                                                                     return close_at(j + 1, depth, true);
+                                                                             else if (b == 34):
+                                                                                 return close_at(j + 1, depth, true);
+                                                                             else if (b == 125):
+                                                                                 if (depth == 0):
+                                                                                     return j;
+                                                                                 else:
+                                                                                     return close_at(j + 1, depth - 1, false);
+                                                                             else:
+                                                                                 return close_at(j + 1, if (b == 123): depth + 1 else: depth, false);
+                                                      val j = close_at(i + 1, 0, false);
+                                                      val toks = lex.lex_source_mode(true, str_sub(value, i + 1, j - i - 1));
+                                                      val (ex, ending) = parse_expr_mode(EMExpr, PS(toks, 0, 1, false, 0, true, TKEof));
+                                                      val _ = ps_expect(TKEof, "unexpected token in interpolation", ending);
+                                                      return parts(j + 1, j + 1, EBin(BConcat, EBin(BConcat, acc, literal(i)), EApp(EVar("to_string"), ex)));
+                                                  else:
+                                                      return parts(i + 1, start, acc);
+                                  return (parts(0, 0, EString("")), ps_adv(st));
+                              | BTok(TKString, s, _, _, _, _) -> return (EString(s), ps_adv(st));
+                              | BTok(TKKwTrue, _, _, _, _, _) -> return (EBool(true), ps_adv(st));
+                              | BTok(TKKwFalse, _, _, _, _, _) -> return (EBool(false), ps_adv(st));
+                              | BTok(TKKwBreak, _, _, _, _, _) -> return (EBreak, ps_adv(st));
+                              | BTok(TKKwContinue, _, _, _, _, _) -> return (EContinue, ps_adv(st));
+                              | BTok(TKKwImport, _, _, _, _, _) ->
+                                  val s0 = ps_adv(st);
+                                  if (ps_kind(s0) == TKString):
+                                      val path_s = match (ps_peek(st, 1)) with: | BTok(_, s, _, _, _, _) -> s;
+                                      return (EImport(path_s), ps_adv(s0));
+                                  else if (ps_kind(s0) == TKLower || ps_kind(s0) == TKUpper):
+                                      let read_mod = func(s, acc):
+                                                         if (ps_kind(s) == TKDot):
+                                                             val sn = ps_adv(s);
+                                                             if (ps_kind(sn) == TKLower || ps_kind(sn) == TKUpper):
+                                                                 return read_mod(ps_adv(sn), acc ++ "/" ++ ps_lexeme(sn));
+                                                             else:
+                                                                 return panic("stage2 parse error: expected module segment after '.' in import");
+                                                         else:
+                                                             return (EImport(acc), s);
+                                      return read_mod(ps_adv(s0), ps_lexeme(s0));
+                                  else:
+                                      return panic("stage2 parse error: expected module path string or dotted module name after 'import'");
+                              | BTok(TKLower, name, _, _, _, _) ->
+                                  val st1 = ps_adv(st);
+                                  if (ps_kind(st1) == TKLBrace):
+                                      val st2 = ps_enter_delim(ps_adv(st1));
+                                      let read_fields = func(s, acc):
+                                                            if (ps_kind(s) == TKRBrace || ps_kind(s) == TKEof):
+                                                                val (_, s_end) = ps_expect(TKRBrace, "expected '}' after struct literal", s);
+                                                                return (EStructLit(name, list_rev(acc)), ps_leave_delim(s_end));
+                                                            else:
+                                                                val s0 = if (ps_kind(s) == TKDot): ps_adv(s) else: s;
+                                                                val fnm = ps_lexeme(s0);
+                                                                val (_, s_eq) = ps_expect(TKEq, "expected '=' in struct literal", ps_adv(s0));
+                                                                val (fv, s_v) = parse_expr_mode(EMExpr, s_eq);
+                                                                val s_next =
+                                                                    if (ps_kind(s_v) == TKComma || ps_kind(s_v) == TKSemi):
+                                                                        ps_adv(s_v);
+                                                                    else:
+                                                                        s_v;
+                                                                return read_fields(s_next, (fnm, fv) :: acc);
+                                      return read_fields(st2, []);
+                                  else:
+                                      return (EVar(name), st1);
+                              | BTok(TKUpper, cname, _, _, _, _) ->
+                                  val st1 = ps_adv(st);
+                                  if (ps_kind(st1) == TKLBrace):
+                                      val st2 = ps_enter_delim(ps_adv(st1));
+                                      let read_fields = func(s, acc):
+                                                            if (ps_kind(s) == TKRBrace || ps_kind(s) == TKEof):
+                                                                val (_, s_end) = ps_expect(TKRBrace, "expected '}' after struct literal", s);
+                                                                return (EStructLit(cname, list_rev(acc)), ps_leave_delim(s_end));
+                                                            else:
+                                                                val s0 = if (ps_kind(s) == TKDot): ps_adv(s) else: s;
+                                                                val fnm = ps_lexeme(s0);
+                                                                val (_, s_eq) = ps_expect(TKEq, "expected '=' in struct literal", ps_adv(s0));
+                                                                val (fv, s_v) = parse_expr_mode(EMExpr, s_eq);
+                                                                val s_next =
+                                                                    if (ps_kind(s_v) == TKComma || ps_kind(s_v) == TKSemi):
+                                                                        ps_adv(s_v);
+                                                                    else:
+                                                                        s_v;
+                                                                return read_fields(s_next, (fnm, fv) :: acc);
+                                      return read_fields(st2, []);
+                                  else:
+                                      return (ECtor(cname), st1);
+                              | BTok(TKLParen, _, _, _, _, _) ->
+                                  val st1 = ps_enter_delim(ps_adv(st));
+                                  if (ps_kind(st1) == TKRParen):
+                                      return (EUnit, ps_leave_delim(ps_adv(st1)));
+                                  else:
+                                      val (first, st2) = parse_expr_mode(EMSeq, st1);
+                                      if (ps_kind(st2) == TKColon):
+                                          val (te, st2b) = parse_type_mode(TMTop, ps_adv(st2));
+                                          val (_, st3) = ps_expect(TKRParen, "expected ')' after type annotation", st2b);
+                                          return (EAnnot(first, te), ps_leave_delim(st3));
+                                      else if (ps_kind(st2) == TKComma):
+                                          let read_t = func(s, acc):
+                                                           if (ps_kind(s) == TKComma):
+                                                               val (e, s1) = parse_expr_mode(EMSeq, ps_adv(s));
+                                                               return read_t(s1, e :: acc);
+                                                           else:
+                                                               val (_, s2) = ps_expect(TKRParen, "expected ')'", s);
+                                                               return (ETuple(list_rev(acc)), ps_leave_delim(s2));
+                                          return read_t(st2, [first]);
+                                      else:
+                                          val (_, st3) = ps_expect(TKRParen, "expected ')'", st2);
+                                          return (first, ps_leave_delim(st3));
+                              | BTok(TKLBracket, _, _, _, _, _) ->
+                                  val st1 = ps_enter_delim(ps_adv(st));
+                                  if (ps_kind(st1) == TKRBracket):
+                                      return (EList([]), ps_leave_delim(ps_adv(st1)));
+                                  else:
+                                      let read_l = func(s, acc):
+                                                       val (e, s1) = parse_expr_mode(EMSeq, s);
+                                                       if (ps_kind(s1) == TKComma):
+                                                           return read_l(ps_adv(s1), e :: acc);
+                                                       else:
+                                                           val (_, s2) = ps_expect(TKRBracket, "expected ']'", s1);
+                                                           return (EList(list_rev(e :: acc)), ps_leave_delim(s2));
+                                      return read_l(st1, []);
+                              | BTok(TKKwBegin, _, _, _, _, _) ->
+                                  val st1 = ps_enter_delim(ps_adv(st));
+                                  val (e, st2) = parse_expr_mode(EMSeq, st1);
+                                  val (_, st3) = ps_expect(TKKwEnd, "expected 'end'", st2);
+                                  return (e, ps_leave_delim(st3));
+                              | BTok(_, lexeme, _, _, _, _) ->
+                                  return panic("stage2 parse error: expected expression, got '" ++ lexeme ++ "'");
 
-let is_builtin_type_name nm =
-  (nm == "Int" || nm == "Float" || nm == "Bool" || nm == "String" || nm == "Unit" ||
-   nm == "List" || nm == "Vector" || nm == "Dict" || nm == "Set" || nm == "Ptr" || nm == "CInt")
+let is_builtin_type_name = func(nm):
+                               return (nm == "Int" || nm == "Float" || nm == "Bool" || nm == "String" || nm == "Unit" ||
+                                       nm == "List" || nm == "Vector" || nm == "Dict" || nm == "Set" || nm == "Ptr" || nm == "CInt");
 
-let parse_type_decl st =
-  let st1 = ps_adv st in
-  let (tname, is_lower_ty, st2) =
-    if ps_kind st1 == TKUpper then (ps_lexeme st1, false, ps_adv st1)
-    else if ps_kind st1 == TKLower then (ps_lexeme st1, true, ps_adv st1)
-    else panic ("stage2 parse error: expected type name (got '" ++ ps_lexeme st1 ++ "')")
-  in
-  let rec skip_params s =
-    if ps_kind s == TKLower then skip_params (ps_adv s) else s
-  in
-  let st3 = skip_params st2 in
-  let (_, st4) = ps_expect TKEq "expected '=' in type declaration" st3 in
-  let (has_ind, st4b) =
-    if ps_starts_block st4 then
-      let sx = if ps_kind st4 == TKNewline then ps_adv st4 else st4 in
-      let (_, si) = ps_expect TKIndent "expected indent in type declaration" sx in
-      (true, si)
-    else (false, if ps_kind st4 == TKNewline then ps_adv st4 else st4)
-  in
-  let st5 = if ps_kind st4b == TKPipe then ps_adv st4b else st4b in
-  let rec read_members s acc has_type_member =
-    let (mem, is_ty, s2) =
-      if ps_kind s == TKUpper && not (is_builtin_type_name (ps_lexeme s)) then
-        let cname = ps_lexeme s in
-        let rec count_fields sf cnt =
-          let k = ps_kind sf in
-          if k == TKLower || k == TKUpper || k == TKLParen || k == TKStar then
-            let (_, s_f) = parse_type_mode TMAtom sf in
-            count_fields s_f (cnt + 1)
-          else (cnt, sf)
-        in
-        let (arity, s_end_c) = count_fields (ps_adv s) 0 in
-        (UMCtor cname arity, false, s_end_c)
-      else
-        let (te, s_te) = parse_type_mode TMTuple s in
-        (UMType te, true, s_te)
-    in
-    let next_has_ty = has_type_member || is_ty in
-    if ps_kind s2 == TKPipe then read_members (ps_adv s2) (mem :: acc) next_has_ty
-    else if ps_kind s2 == TKNewline && ps_kind (ps_adv s2) == TKPipe then
-      read_members (ps_adv (ps_adv s2)) (mem :: acc) next_has_ty
-    else (list_rev (mem :: acc), next_has_ty, s2)
-  in
-  let (members, has_type_member, s_end) = read_members st5 [] false in
-  let s_done =
-    if has_ind then
-      let sx = if ps_kind s_end == TKNewline then ps_adv s_end else s_end in
-      let (_, sd) = ps_expect TKDedent "expected dedent after type" sx in
-      sd
-    else s_end
-  in
-  if is_lower_ty || has_type_member then
-    (SUnion tname members, s_done)
-  else
-    let ctors =
-      core.list_map (func m ->
-        match m with
-        | UMCtor cname arity -> (cname, arity)
-        | UMType _ -> panic "unreachable"
-      ) members
-    in
-    (SType tname ctors, s_done)
+let parse_type_body = func(tname, is_lower_ty, st4):
+                          val (has_ind, st4b) =
+                              if (ps_starts_block(st4)):
+                                  val sx = if (ps_kind(st4) == TKNewline): ps_adv(st4) else: st4;
+                                  val (_, si) = ps_expect(TKIndent, "expected indent in type declaration", sx);
+                                  (true, si);
+                              else:
+                                  (false, if (ps_kind(st4) == TKNewline): ps_adv(st4) else: st4);
+                          val st5 = if (ps_kind(st4b) == TKPipe): ps_adv(st4b) else: st4b;
+                          let read_members = func(s, acc, has_type_member):
+                                                 val sk = if (has_ind): ps_skip_seps(s) else: s;
+                                                 if (has_ind && (ps_kind(sk) == TKDedent || ps_kind(sk) == TKEof)):
+                                                     return (list_rev(acc), has_type_member, sk);
+                                                 else:
+                                                     val s_m = if (ps_kind(sk) == TKPipe): ps_adv(sk) else: sk;
+                                                     val (mem, is_ty, s2) =
+                                                         if (ps_kind(s_m) == TKUpper && not(is_builtin_type_name(ps_lexeme(s_m)))):
+                                                             val cname = ps_lexeme(s_m);
+                                                             val s_after_c = ps_adv(s_m);
+                                                             if (ps_kind(s_after_c) == TKLParen):
+                                                                 val s_in = ps_enter_delim(ps_adv(s_after_c));
+                                                                 if (ps_kind(s_in) == TKRParen):
+                                                                     (UMCtor(cname, 0), false, ps_leave_delim(ps_adv(s_in)));
+                                                                 else:
+                                                                     let count_paren_fields = func(sf, cnt):
+                                                                                                  val (_, s_f) = parse_type_mode(TMTop, sf);
+                                                                                                  if (ps_kind(s_f) == TKComma):
+                                                                                                      return count_paren_fields(ps_adv(s_f), cnt + 1);
+                                                                                                  else:
+                                                                                                      val (_, s_rp) = ps_expect(TKRParen, "expected ')' after constructor fields", s_f);
+                                                                                                      return (cnt + 1, ps_leave_delim(s_rp));
+                                                                     val (arity, s_end_c) = count_paren_fields(s_in, 0);
+                                                                     (UMCtor(cname, arity), false, s_end_c);
+                                                             else if (not(ps_strict(s_m))):
+                                                                 let count_fields = func(sf, cnt):
+                                                                                        val k = ps_kind(sf);
+                                                                                        if (k == TKLower || k == TKUpper || k == TKLParen || k == TKStar):
+                                                                                            val (_, s_f) = parse_type_mode(TMAtom, sf);
+                                                                                            return count_fields(s_f, cnt + 1);
+                                                                                        else:
+                                                                                            return (cnt, sf);
+                                                                 val (arity, s_end_c) = count_fields(s_after_c, 0);
+                                                                 (UMCtor(cname, arity), false, s_end_c);
+                                                             else:
+                                                                 (UMCtor(cname, 0), false, s_after_c);
+                                                         else:
+                                                             val (te, s_te) = parse_type_mode(TMTuple, s_m);
+                                                             (UMType(te), true, s_te);
+                                                     val next_has_ty = has_type_member || is_ty;
+                                                     if (ps_kind(s2) == TKPipe):
+                                                         return read_members(ps_adv(s2), mem :: acc, next_has_ty);
+                                                     else if (has_ind):
+                                                         val s_next = if (ps_kind(s2) == TKSemi): ps_adv(s2) else: s2;
+                                                         val s_next2 = if (ps_kind(s_next) == TKNewline): ps_adv(s_next) else: s_next;
+                                                         if (ps_kind(s_next2) == TKDedent || ps_kind(s_next2) == TKEof):
+                                                             return (list_rev(mem :: acc), next_has_ty, s_next2);
+                                                         else:
+                                                             return read_members(s_next2, mem :: acc, next_has_ty);
+                                                     else if (ps_kind(s2) == TKNewline && ps_kind(ps_adv(s2)) == TKPipe):
+                                                         return read_members(ps_adv(ps_adv(s2)), mem :: acc, next_has_ty);
+                                                     else:
+                                                         return (list_rev(mem :: acc), next_has_ty, s2);
+                          val (members, has_type_member, s_end) = read_members(st5, [], false);
+                          val s_done =
+                              if (has_ind):
+                                  val sx = if (ps_kind(s_end) == TKNewline): ps_adv(s_end) else: s_end;
+                                  val (_, sd) = ps_expect(TKDedent, "expected dedent after type", sx);
+                                  sd;
+                              else:
+                                  s_end;
+                          if (is_lower_ty || has_type_member):
+                              return (SUnion(tname, members), s_done);
+                          else:
+                              let to_ctor = func(m):
+                                                match (m) with:
+                                                | UMCtor(cname, arity) -> return (cname, arity);
+                                                | UMType(_) -> return panic("unreachable");
+                              val ctors = core.list_map(to_ctor, members);
+                              return (SType(tname, ctors), s_done);
 
-let parse_struct_body_stmt sname kw_col st =
-  let s0 = if ps_kind st == TKColon || ps_kind st == TKEq then ps_adv st else st in
-  if ps_kind s0 == TKLBrace then
-    let s1 = ps_enter_delim (ps_adv s0) in
-    let rec read_fs s acc =
-      if ps_kind s == TKRBrace || ps_kind s == TKEof then
-        let (_, s_end) = ps_expect TKRBrace "expected '}' after struct fields" s in
-        (SStruct sname (list_rev acc), ps_leave_delim s_end)
-      else
-        let fnm = ps_lexeme s in
-        let (_, sc) = ps_expect TKColon "expected ':' after struct field name" (ps_adv s) in
-        let (ft, sf) = parse_type_mode TMTop sc in
-        let sn = if ps_kind sf == TKComma then ps_adv sf else sf in
-        read_fs sn ((fnm, ft) :: acc)
-    in
-    read_fs s1 []
-  else
-    let sx = if ps_kind s0 == TKNewline then ps_adv s0 else s0 in
-    let (ind_tok, s1) = ps_expect TKIndent "expected indented struct fields" sx in
-    let ind_col = match ind_tok with | BTok _ _ _ _ _ c -> c in
-    let _ =
-      if kw_col > 0 && ind_col <= kw_col then
-        panic "stage2 parse error: struct fields must be indented relative to 'struct' keyword"
-      else ()
-    in
-    let rec read_fs s acc =
-      let sk = ps_skip_seps s in
-      if ps_kind sk == TKDedent || ps_kind sk == TKEof then
-        let (_, s_end) = ps_expect TKDedent "expected dedent after struct fields" sk in
-        (SStruct sname (list_rev acc), s_end)
-      else
-        let fnm = ps_lexeme sk in
-        let (_, sc) = ps_expect TKColon "expected ':' after struct field name" (ps_adv sk) in
-        let (ft, sf) = parse_type_mode TMTop sc in
-        read_fs (finish_statement sf) ((fnm, ft) :: acc)
-    in
-    read_fs s1 []
+let parse_type_decl = func(st):
+                          val st1 = ps_adv(st);
+                          val (tname, is_lower_ty, st2) =
+                              if (ps_kind(st1) == TKUpper):
+                                  (ps_lexeme(st1), false, ps_adv(st1));
+                              else if (ps_kind(st1) == TKLower):
+                                  (ps_lexeme(st1), true, ps_adv(st1));
+                              else:
+                                  panic("stage2 parse error: expected type name (got '" ++ ps_lexeme(st1) ++ "')");
+                          let skip_params = func(s):
+                                                if (ps_kind(s) == TKLower):
+                                                    return skip_params(ps_adv(s));
+                                                else:
+                                                    return s;
+                          val st3 = skip_params(st2);
+                          val (_, st4) =
+                              if (ps_kind(st3) == TKEq || ps_kind(st3) == TKColon):
+                                  (ps_peek(st3, 0), ps_adv(st3));
+                              else:
+                                  ps_expect(TKEq, "expected '=' or ':' in type declaration", st3);
+                          return parse_type_body(tname, is_lower_ty, st4);
 
-let parse_let_stmt st =
-  let is_var = ps_kind st == TKKwVar in
-  let st1 = ps_adv st in
-  let is_rec = (not is_var) && ps_kind st1 == TKKwRec in
-  let st2 = if is_rec then ps_adv st1 else st1 in
-  let rec scan_struct_eq s =
-    if ps_kind s == TKLower then scan_struct_eq (ps_adv s)
-    else s
-  in
-  let s_after_tp =
-    if (not is_var) && (not is_rec) && (ps_kind st2 == TKLower || ps_kind st2 == TKUpper) then
-      scan_struct_eq (ps_adv st2)
-    else st2
-  in
-  if ((not is_var) && (not is_rec) && (ps_kind st2 == TKLower || ps_kind st2 == TKUpper) &&
-      ps_kind s_after_tp == TKEq && ps_kind (ps_adv s_after_tp) == TKKwStruct) then
-    let _ = if ps_strict st && ps_kind st != TKKwLet then panic "declare structs with let" else () in
-    let sname = ps_lexeme st2 in
-    let s_kw = ps_adv s_after_tp in
-    let _ = if ps_strict st && ps_kind (ps_adv s_kw) != TKColon then panic "expected struct:" else () in
-    parse_struct_body_stmt sname (ps_col s_kw) (ps_adv s_kw)
-  else
-    let (pat, params, st3) =
-      if (not (ps_strict st2)) && (not is_var) && ps_kind st2 == TKLower && ps_kind (ps_adv st2) != TKEq && ps_kind (ps_adv st2) != TKColon then
-        let fn_name = ps_lexeme st2 in
-        let rec read_ps s acc =
-          if ps_kind s != TKEq && ps_kind s != TKColon && ps_kind s != TKEof then
-            let (p, s1) = parse_pat_mode PMAtom s in
-            read_ps s1 (p :: acc)
-          else (PVar fn_name, list_rev acc, s)
-        in
-        read_ps (ps_adv st2) []
-      else
-        let (p, s1) = parse_pat_mode PMTop st2 in
-        let (p2, s2) = parse_comma_pat_if_strict (ps_strict st) p s1 in
-        (p2, [], s2)
-    in
-    let (ret_ann, st3b) =
-      if ps_kind st3 == TKColon && not (ps_starts_block (ps_adv st3)) then
-        let (rt, s_rt) = parse_type_mode TMTop (ps_adv st3) in
-        (Some rt, s_rt)
-      else (None, st3)
-    in
-    let (_, st4) =
-      if ps_kind st3b == TKEq || (not (ps_strict st3b) && ps_kind st3b == TKColon) then (ps_peek st3b 0, ps_adv st3b)
-      else ps_expect TKEq "expected '=' in let statement" st3b
-    in
-    let _ = check_binding st pat st4 in
-    let (raw_val0, st5a) = parse_expr_mode EMBlockOrExpr st4 in
-    let (raw_val, st5) =
-      if ps_strict st && ps_kind st != TKKwLet && ps_kind st5a == TKComma then
-        let rec read_vals s vacc =
-          if ps_kind s == TKComma then
-            let (v1, s1) = parse_expr_mode EMExpr (ps_adv s) in
-            read_vals s1 (v1 :: vacc)
-          else (ETuple (list_rev vacc), s)
-        in
-        read_vals st5a [raw_val0]
-      else (raw_val0, st5a)
-    in
-    let ann_val = annotate_binding st st4 ret_ann raw_val in
-    let is_rec = is_rec || (ps_strict st && ps_kind st == TKKwLet && ps_kind st4 == TKKwFunc) in
-    let val_e = if is_empty params then ann_val else wrap_params params ann_val in
-    if is_var then (SVar pat val_e, st5) else (SLet is_rec pat val_e, st5)
+let parse_struct_body_stmt = func(sname, kw_col, st):
+                                 val s0 = if (ps_kind(st) == TKColon || ps_kind(st) == TKEq): ps_adv(st) else: st;
+                                 if (ps_kind(s0) == TKLBrace):
+                                     val s1 = ps_enter_delim(ps_adv(s0));
+                                     let read_fs = func(s, acc):
+                                                       if (ps_kind(s) == TKRBrace || ps_kind(s) == TKEof):
+                                                           val (_, s_end) = ps_expect(TKRBrace, "expected '}' after struct fields", s);
+                                                           return (SStruct(sname, list_rev(acc)), ps_leave_delim(s_end));
+                                                       else:
+                                                           val fnm = ps_lexeme(s);
+                                                           val (_, sc) = ps_expect(TKColon, "expected ':' after struct field name", ps_adv(s));
+                                                           val (ft, sf) = parse_type_mode(TMTop, sc);
+                                                           val sn = if (ps_kind(sf) == TKComma): ps_adv(sf) else: sf;
+                                                           return read_fs(sn, (fnm, ft) :: acc);
+                                     return read_fs(s1, []);
+                                 else:
+                                     val sx = if (ps_kind(s0) == TKNewline): ps_adv(s0) else: s0;
+                                     val (ind_tok, s1) = ps_expect(TKIndent, "expected indented struct fields", sx);
+                                     val ind_col = match (ind_tok) with: | BTok(_, _, _, _, _, c) -> c;
+                                     if (kw_col > 0 && ind_col <= kw_col):
+                                         panic("stage2 parse error: struct fields must be indented relative to 'struct' keyword");
+                                     let read_fs = func(s, acc):
+                                                       val sk = ps_skip_seps(s);
+                                                       if (ps_kind(sk) == TKDedent || ps_kind(sk) == TKEof):
+                                                           val (_, s_end) = ps_expect(TKDedent, "expected dedent after struct fields", sk);
+                                                           return (SStruct(sname, list_rev(acc)), s_end);
+                                                       else:
+                                                           val fnm = ps_lexeme(sk);
+                                                           val (_, sc) = ps_expect(TKColon, "expected ':' after struct field name", ps_adv(sk));
+                                                           val (ft, sf) = parse_type_mode(TMTop, sc);
+                                                           val s_next = if (ps_kind(sf) == TKSemi): ps_adv(sf) else: sf;
+                                                           return read_fs(s_next, (fnm, ft) :: acc);
+                                     return read_fs(s1, []);
 
-let parse_extern_stmt st =
-  let s1 = ps_adv st in
-  let (_, s2) = ps_expect TKKwFunc "expected 'func' after 'extern'" s1 in
-  let cml_name =
-    if ps_kind s2 == TKLower then ps_lexeme s2
-    else panic ("stage2 parse error: expected function name after 'extern func', got '" ++ ps_lexeme s2 ++ "'")
-  in
-  let (_, s3) = ps_expect TKLParen "expected '(' after extern function name" (ps_adv s2) in
-  let s4 = ps_enter_delim s3 in
-  let rec read_params s acc =
-    if ps_kind s == TKRParen then
-      (list_rev acc, ps_leave_delim (ps_adv s))
-    else
-      let ts =
-        if (ps_kind s == TKLower || ps_kind s == TKUnderscore) && ps_kind (ps_adv s) == TKColon then
-          ps_adv (ps_adv s)
-        else s
-      in
-      let (te, sa) = parse_type_mode TMTop ts in
-      if ps_kind sa == TKComma then read_params (ps_adv sa) (te :: acc)
-      else
-        let (_, sb) = ps_expect TKRParen "expected ')' or ',' in extern parameter list" sa in
-        (list_rev (te :: acc), ps_leave_delim sb)
-  in
-  let (ptes, s5) = read_params s4 [] in
-  let (_, s6) = ps_expect TKArrow "expected '->' and return type in extern func" s5 in
-  let (ret_te, s7) = parse_type_mode TMTop s6 in
-  let (c_sym, s8) =
-    if ps_kind s7 == TKEq then
-      let s_sym = ps_adv s7 in
-      if ps_kind s_sym == TKString then (ps_lexeme s_sym, ps_adv s_sym)
-      else panic "stage2 parse error: expected C symbol string after '=' in extern func"
-    else (cml_name, s7)
-  in
-  (SExtern cml_name c_sym ptes ret_te, s8)
+let parse_let_stmt = func(st):
+                         val is_var = ps_kind(st) == TKKwVar;
+                         val st1 = ps_adv(st);
+                         val is_rec0 = not(is_var) && ps_kind(st1) == TKKwRec;
+                         val st2 = if (is_rec0): ps_adv(st1) else: st1;
+                         let scan_struct_eq = func(s):
+                                                  if (ps_kind(s) == TKLower):
+                                                      return scan_struct_eq(ps_adv(s));
+                                                  else:
+                                                      return s;
+                         val s_after_tp =
+                             if (not(is_var) && not(is_rec0) && (ps_kind(st2) == TKLower || ps_kind(st2) == TKUpper)):
+                                 scan_struct_eq(ps_adv(st2));
+                             else:
+                                 st2;
+                         if (not(is_var) && not(is_rec0) && (ps_kind(st2) == TKLower || ps_kind(st2) == TKUpper) && ps_kind(s_after_tp) == TKEq && ps_kind(ps_adv(s_after_tp)) == TKKwStruct):
+                             if (ps_strict(st) && ps_kind(st) != TKKwLet):
+                                 panic("declare structs with let");
+                             val sname = ps_lexeme(st2);
+                             val s_kw = ps_adv(s_after_tp);
+                             if (ps_strict(st) && ps_kind(ps_adv(s_kw)) != TKColon):
+                                 panic("expected struct:");
+                             return parse_struct_body_stmt(sname, ps_col(s_kw), ps_adv(s_kw));
+                         else if (not(is_var) && not(is_rec0) && (ps_kind(st2) == TKLower || ps_kind(st2) == TKUpper) && ps_kind(s_after_tp) == TKEq && ps_kind(ps_adv(s_after_tp)) == TKKwType):
+                             if (ps_strict(st) && ps_kind(st) != TKKwLet):
+                                 panic("declare types with let");
+                             val tname = ps_lexeme(st2);
+                             val is_lower_ty = ps_kind(st2) == TKLower;
+                             val s_kw = ps_adv(s_after_tp);
+                             if (ps_strict(st) && ps_kind(ps_adv(s_kw)) != TKColon):
+                                 panic("expected type:");
+                             val s_body = if (ps_kind(ps_adv(s_kw)) == TKColon || ps_kind(ps_adv(s_kw)) == TKEq): ps_adv(ps_adv(s_kw)) else: ps_adv(s_kw);
+                             return parse_type_body(tname, is_lower_ty, s_body);
+                         else:
+                             val (pat, params, st3) =
+                                 if (not(ps_strict(st2)) && not(is_var) && ps_kind(st2) == TKLower && ps_kind(ps_adv(st2)) != TKEq && ps_kind(ps_adv(st2)) != TKColon):
+                                     val fn_name = ps_lexeme(st2);
+                                     let read_ps = func(s, acc):
+                                                       if (ps_kind(s) != TKEq && ps_kind(s) != TKColon && ps_kind(s) != TKEof):
+                                                           val (p, s1) = parse_pat_mode(PMAtom, s);
+                                                           return read_ps(s1, p :: acc);
+                                                       else:
+                                                           return (PVar(fn_name), list_rev(acc), s);
+                                     read_ps(ps_adv(st2), []);
+                                 else:
+                                     val (p, s1) = parse_pat_mode(PMTop, st2);
+                                     val (p2, s2) = parse_comma_pat_if_strict(ps_strict(st), p, s1);
+                                     (p2, [], s2);
+                             val (ret_ann, st3b) =
+                                 if (ps_kind(st3) == TKColon && not(ps_starts_block(ps_adv(st3)))):
+                                     val (rt, s_rt) = parse_type_mode(TMTop, ps_adv(st3));
+                                     (Some(rt), s_rt);
+                                 else:
+                                     (None, st3);
+                             val (_, st4) =
+                                 if (ps_kind(st3b) == TKEq || (not(ps_strict(st3b)) && ps_kind(st3b) == TKColon)):
+                                     (ps_peek(st3b, 0), ps_adv(st3b));
+                                 else:
+                                     ps_expect(TKEq, "expected '=' in let statement", st3b);
+                             check_binding(st, pat, st4);
+                             val (raw_val0, st5a) = parse_expr_mode(EMBlockOrExpr, st4);
+                             val (raw_val, st5) =
+                                 if (ps_strict(st) && ps_kind(st) != TKKwLet && ps_kind(st5a) == TKComma):
+                                     let read_vals = func(s, vacc):
+                                                         if (ps_kind(s) == TKComma):
+                                                             val (v1, s1) = parse_expr_mode(EMExpr, ps_adv(s));
+                                                             return read_vals(s1, v1 :: vacc);
+                                                         else:
+                                                             return (ETuple(list_rev(vacc)), s);
+                                     read_vals(st5a, [raw_val0]);
+                                 else:
+                                     (raw_val0, st5a);
+                             val ann_val = annotate_binding(st, st4, ret_ann, raw_val);
+                             val is_rec = is_rec0 || (ps_strict(st) && ps_kind(st) == TKKwLet && ps_kind(st4) == TKKwFunc);
+                             val val_e = if (is_empty(params)): ann_val else: wrap_params(params, ann_val);
+                             if (is_var):
+                                 return (SVar(pat, val_e), st5);
+                             else:
+                                 return (SLet(is_rec, pat, val_e), st5);
 
-let parse_program_mode strict toks =
-  let rec loop st acc =
-    let s0 = ps_skip_seps st in
-    if ps_kind s0 == TKEof then list_rev acc
-    else
-      let s1 = ps_set_top (ps_col s0) s0 in
-      let (stmt, s2) =
-        if ps_kind s1 == TKKwType then parse_type_decl s1
-        else if ps_kind s1 == TKKwExtern then parse_extern_stmt s1
-        else if ps_kind s1 == TKKwStruct then
-          panic "stage2 parse error: structs must be assigned with 'let <name> = struct:'"
-        else if binding_start (ps_kind s1) then parse_let_stmt s1
-        else if ps_kind s1 == TKKwDefer then
-          let sd1 = ps_adv s1 in
-          let sd2 = if ps_kind sd1 == TKColon || ps_kind sd1 == TKEq then ps_adv sd1 else sd1 in
-          let (act, sd3) = parse_expr_mode EMBlockOrExpr sd2 in
-          (SDefer act, sd3)
-        else
-          let (lhs, sn) = parse_expr_mode EMExpr s1 in
-          if ps_kind sn == TKEq then
-            let (rhs, s_r) = parse_expr_mode EMBlockOrExpr (ps_adv sn) in
-            let assign_e =
-              match lhs with
-              | EVar nm -> EAssign nm rhs
-              | EFieldGet obj fld -> EFieldSet obj fld rhs
-              | EPtrFieldGet ptr fld -> EPtrFieldSet ptr fld rhs
-              | EUnary UDeref ptr -> EDerefSet ptr rhs
-              | _ -> panic "stage2 parse error: invalid assignment target"
-            in
-            (SExpr assign_e, s_r)
-          else (SExpr lhs, sn)
-      in
-      loop (ps_skip_seps (finish_statement s2)) (stmt :: acc)
-  in
-  loop (PS toks 1 0 false 0 strict TKEof) []
+let parse_extern_stmt = func(st):
+                            val s1 = ps_adv(st);
+                            val (_, s2) = ps_expect(TKKwFunc, "expected 'func' after 'extern'", s1);
+                            val cml_name =
+                                if (ps_kind(s2) == TKLower):
+                                    ps_lexeme(s2);
+                                else:
+                                    panic("stage2 parse error: expected function name after 'extern func', got '" ++ ps_lexeme(s2) ++ "'");
+                            val (_, s3) = ps_expect(TKLParen, "expected '(' after extern function name", ps_adv(s2));
+                            val s4 = ps_enter_delim(s3);
+                            let read_params = func(s, acc):
+                                                  if (ps_kind(s) == TKRParen):
+                                                      return (list_rev(acc), ps_leave_delim(ps_adv(s)));
+                                                  else:
+                                                      val ts =
+                                                          if ((ps_kind(s) == TKLower || ps_kind(s) == TKUnderscore) && ps_kind(ps_adv(s)) == TKColon):
+                                                              ps_adv(ps_adv(s));
+                                                          else:
+                                                              s;
+                                                      val (te, sa) = parse_type_mode(TMTop, ts);
+                                                      if (ps_kind(sa) == TKComma):
+                                                          return read_params(ps_adv(sa), te :: acc);
+                                                      else:
+                                                          val (_, sb) = ps_expect(TKRParen, "expected ')' or ',' in extern parameter list", sa);
+                                                          return (list_rev(te :: acc), ps_leave_delim(sb));
+                            val (ptes, s5) = read_params(s4, []);
+                            val (_, s6) = ps_expect(TKArrow, "expected '->' and return type in extern func", s5);
+                            val (ret_te, s7) = parse_type_mode(TMTop, s6);
+                            val (c_sym, s8) =
+                                if (ps_kind(s7) == TKEq):
+                                    val s_sym = ps_adv(s7);
+                                    if (ps_kind(s_sym) == TKString):
+                                        (ps_lexeme(s_sym), ps_adv(s_sym));
+                                    else:
+                                        panic("stage2 parse error: expected C symbol string after '=' in extern func");
+                                else:
+                                    (cml_name, s7);
+                            return (SExtern(cml_name, c_sym, ptes, ret_te), s8);
 
-let parse_program_tokens toks = parse_program_mode false toks
+let parse_program_mode = func(strict, toks):
+                             let loop = func(st, acc):
+                                            val s0 = ps_skip_seps(st);
+                                            if (ps_kind(s0) == TKEof):
+                                                return list_rev(acc);
+                                            else:
+                                                val s1 = ps_set_top(ps_col(s0), s0);
+                                                val (stmt, s2) =
+                                                    if (ps_kind(s1) == TKKwType):
+                                                        parse_type_decl(s1);
+                                                    else if (ps_kind(s1) == TKKwExtern):
+                                                        parse_extern_stmt(s1);
+                                                    else if (ps_kind(s1) == TKKwStruct):
+                                                        panic("stage2 parse error: structs must be assigned with 'let <name> = struct:'");
+                                                    else if (binding_start(ps_kind(s1))):
+                                                        parse_let_stmt(s1);
+                                                    else if (ps_kind(s1) == TKKwDefer):
+                                                        val sd1 = ps_adv(s1);
+                                                        val sd2 = if (ps_kind(sd1) == TKColon || ps_kind(sd1) == TKEq): ps_adv(sd1) else: sd1;
+                                                        val (act, sd3) = parse_expr_mode(EMBlockOrExpr, sd2);
+                                                        (SDefer(act), sd3);
+                                                    else:
+                                                        val (lhs, sn) = parse_expr_mode(EMExpr, s1);
+                                                        if (ps_kind(sn) == TKEq):
+                                                            val (rhs, s_r) = parse_expr_mode(EMBlockOrExpr, ps_adv(sn));
+                                                            val assign_e =
+                                                                match (lhs) with:
+                                                                | EVar(nm) -> EAssign(nm, rhs)
+                                                                | EFieldGet(obj, fld) -> EFieldSet(obj, fld, rhs)
+                                                                | EPtrFieldGet(ptr, fld) -> EPtrFieldSet(ptr, fld, rhs)
+                                                                | EUnary(UDeref, ptr) -> EDerefSet(ptr, rhs)
+                                                                | _ -> panic("stage2 parse error: invalid assignment target");
+                                                            (SExpr(assign_e), s_r);
+                                                        else:
+                                                            (SExpr(lhs), sn);
+                                                return loop(ps_skip_seps(finish_statement(s2)), stmt :: acc);
+                             return loop(PS(toks, 1, 0, false, 0, strict, TKEof), []);
+
+let parse_program_tokens = func(toks): return parse_program_mode(false, toks);
