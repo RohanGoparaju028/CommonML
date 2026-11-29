@@ -1,0 +1,338 @@
+-- CommonML Built-in Package Manager & build.cml Manifest Engine
+let core = import "std/core"
+
+type PkgDep = Dep String String
+type PkgManifest = Manifest String String String String Bool String (List PkgDep)
+
+let is_win_os = host_os () == "windows"
+
+let join_path a b =
+  if a == "" || a == "." then b
+  else if str_ends_with a "/" || str_ends_with a "\\" then a ++ b
+  else a ++ "/" ++ b
+
+let dirname_path p =
+  let n = str_len p in
+  let rec go i =
+    if i < 0 then "."
+    else
+      let ch = str_sub p i 1 in
+      if ch == "/" || ch == "\\" then
+        if i == 0 then "/" else str_sub p 0 i
+      else go (i - 1)
+  in
+  go (n - 1)
+
+let basename_path p =
+  let n = str_len p in
+  let rec go i =
+    if i < 0 then p
+    else
+      let ch = str_sub p i 1 in
+      if ch == "/" || ch == "\\" then str_sub p (i + 1) (n - i - 1)
+      else go (i - 1)
+  in
+  go (n - 1)
+
+let rec mkdir_p dir =
+  if dir == "" || dir == "." || dir == "/" || is_dir dir then ()
+  else
+    let par = dirname_path dir in
+    let _ = if par != dir && par != "" && par != "." then mkdir_p par else () in
+    make_dir dir
+
+let write_file_mkdir path content =
+  let par = dirname_path path in
+  let _ = if par != "" && par != "." then mkdir_p par else () in
+  write_file path content
+
+let shell_q s =
+  if is_win_os then "\"" ++ str_replace s "\"" "\\\"" ++ "\""
+  else "'" ++ str_replace s "'" "'\"'\"'" ++ "'"
+
+let strip_quotes s =
+  let t = str_trim s in
+  let n = str_len t in
+  if n >= 2 && str_sub t 0 1 == "\"" && str_sub t (n - 1) 1 == "\"" then
+    str_sub t 1 (n - 2)
+  else t
+
+let quote_str s =
+  "\"" ++ str_replace (str_replace s "\\" "\\\\") "\"" "\\\"" ++ "\""
+
+let default_entry_for kind =
+  if kind == "lib" then "src/lib.cml"
+  else if kind == "compiler" then "main.cml"
+  else "src/main.cml"
+
+let validate_kind kind =
+  if kind == "lib" || kind == "console" || kind == "web" || kind == "compiler" then ()
+  else panic ("pkg error: invalid project kind '" ++ kind ++ "' (expected lib, console, or web)")
+
+let parse_manifest_text src =
+  let lines = str_split src "\n" in
+  let rec go xs name ver kind entry legacy output deps =
+    match xs with
+    | [] -> Manifest name ver kind entry legacy output (list_rev deps)
+    | raw :: rest ->
+        let line = str_trim raw in
+        if line == "" || str_starts_with line "--" || str_starts_with line "//" then
+          go rest name ver kind entry legacy output deps
+        else if str_starts_with line "let " then
+          let body = str_trim (str_sub line 4 (str_len line - 4)) in
+          let eq = str_index_of body "=" in
+          if eq < 0 then go rest name ver kind entry legacy output deps
+          else
+            let k = str_trim (str_sub body 0 eq) in
+            let v_raw = str_trim (str_sub body (eq + 1) (str_len body - eq - 1)) in
+            let v = strip_quotes v_raw in
+            if k == "name" then go rest v ver kind entry legacy output deps
+            else if k == "version" then go rest name v kind entry legacy output deps
+            else if k == "kind" then go rest name ver v entry legacy output deps
+            else if k == "entry" then go rest name ver kind v legacy output deps
+            else if k == "legacy" then go rest name ver kind entry (v == "true") output deps
+            else if k == "output" then go rest name ver kind entry legacy v deps
+            else if str_starts_with k "dep_" then
+              let dname = str_sub k 4 (str_len k - 4) in
+              go rest name ver kind entry legacy output (Dep dname v :: deps)
+            else go rest name ver kind entry legacy output deps
+        else go rest name ver kind entry legacy output deps
+  in
+  go lines "app" "0.2.0" "console" "src/main.cml" false "" []
+
+let load_manifest path =
+  if not (file_exists path) then panic ("pkg error: manifest not found: " ++ path)
+  else parse_manifest_text (read_file path)
+
+let serialize_manifest m =
+  match m with
+  | Manifest name ver kind entry legacy output deps ->
+      let out = vec_new () in
+      let _ = vec_push out "-- CommonML build manifest\n" in
+      let _ = vec_push out ("let name = " ++ quote_str name ++ "\n") in
+      let _ = vec_push out ("let version = " ++ quote_str ver ++ "\n") in
+      let _ = vec_push out ("let kind = " ++ quote_str kind ++ "\n") in
+      let _ = vec_push out ("let entry = " ++ quote_str entry ++ "\n") in
+      let _ = if legacy then vec_push out "let legacy = true\n" else () in
+      let _ = if output != "" then vec_push out ("let output = " ++ quote_str output ++ "\n") else () in
+      let rec emit_deps ds =
+        match ds with
+        | [] -> ()
+        | Dep dn dp :: rest ->
+            let _ = vec_push out ("let dep_" ++ dn ++ " = " ++ quote_str dp ++ "\n") in
+            emit_deps rest
+      in
+      let _ = emit_deps deps in
+      str_concat_list (vec_to_list out)
+
+let save_manifest path m =
+  write_file_mkdir path (serialize_manifest m)
+
+let is_git_source src =
+  str_starts_with src "git:" || str_starts_with src "https://" || str_starts_with src "http://"
+
+let git_url_of src =
+  if str_starts_with src "git:" then str_sub src 4 (str_len src - 4)
+  else src
+
+let is_abs_path p =
+  str_starts_with p "/" || str_starts_with p "\\" || (str_len p >= 2 && str_sub p 1 1 == ":")
+
+let resolve_single_dep proj_dir dep =
+  match dep with
+  | Dep dn src ->
+      if is_git_source src then
+        let pkg_dir = join_path (join_path proj_dir ".cml_pkgs") dn in
+        let _ =
+          if not (is_dir pkg_dir) then
+            let _ = mkdir_p (join_path proj_dir ".cml_pkgs") in
+            let cmd = "git clone --depth 1 " ++ shell_q (git_url_of src) ++ " " ++ shell_q pkg_dir in
+            let rc = sys_exec cmd in
+            if rc != 0 then panic ("pkg error: git clone failed for '" ++ dn ++ "'") else ()
+          else ()
+        in
+        (dn, pkg_dir, src)
+      else
+        let resolved = if is_abs_path src then src else join_path proj_dir src in
+        if not (is_dir resolved) then
+          panic ("pkg error: dependency '" ++ dn ++ "' path does not exist: " ++ resolved)
+        else (dn, resolved, src)
+
+let resolve_dependencies proj_dir =
+  let m = load_manifest (join_path proj_dir "build.cml") in
+  match m with
+  | Manifest _ _ _ _ _ _ deps ->
+      let rec go xs acc =
+        match xs with
+        | [] -> list_rev acc
+        | d :: rest -> go rest (resolve_single_dep proj_dir d :: acc)
+      in
+      go deps []
+
+let write_lockfile proj_dir resolved =
+  let out = vec_new () in
+  let _ = vec_push out "# CommonML lockfile\n" in
+  let rec go xs =
+    match xs with
+    | [] -> ()
+    | (dn, dir, src) :: rest ->
+        let m_path = join_path dir "build.cml" in
+        let ver =
+          if file_exists m_path then
+            match load_manifest m_path with
+            | Manifest _ v _ _ _ _ _ -> v
+          else "0.0.0"
+        in
+        let _ = vec_push out (dn ++ " " ++ ver ++ " " ++ src ++ "\n") in
+        go rest
+  in
+  let _ = go resolved in
+  write_file_mkdir (join_path proj_dir "cml.lock") (str_concat_list (vec_to_list out))
+
+let pkg_roots_for proj_dir =
+  if not (file_exists (join_path proj_dir "build.cml")) then []
+  else
+    let resolved = resolve_dependencies proj_dir in
+    core.list_map (func item -> match item with | (dn, dir, _) -> (dn, dir)) resolved
+
+let template_lib_source name =
+  ("-- " ++ name ++ " library\n" ++
+   "let add_one x = x + 1\n" ++
+   "let greet who = \"Hello from " ++ name ++ ", \" ++ who ++ \"!\"\n")
+
+let template_lib_test name =
+  ("-- Tests for " ++ name ++ "\n" ++
+   "let lib = import \"../src/lib.cml\"\n" ++
+   "let _ = if lib.add_one 41 != 42 then panic \"expected 42\" else ()\n" ++
+   "println (lib.greet \"CommonML\")\n")
+
+let template_console_source name =
+  ("-- " ++ name ++ " console application\n" ++
+   "let args = cli_args ()\n" ++
+   "let _ = println \"Hello from " ++ name ++ "!\"\n" ++
+   "let _ = if is_empty args then () else println (\"Args: \" ++ to_string args)\n")
+
+let template_console_test name =
+  ("-- Tests for " ++ name ++ "\n" ++
+   "let core = import \"std/core\"\n" ++
+   "let xs = core.list_map (func x -> x * 2) [1, 2, 3]\n" ++
+   "let _ = if list_nth xs 2 != 6 then panic \"expected 6\" else ()\n" ++
+   "println \"console tests passed\"\n")
+
+let template_web_source name =
+  ("-- " ++ name ++ " web application\n" ++
+   "let http = import \"std/http\"\n" ++
+   "let router req =\n" ++
+   "  match req with\n" ++
+   "  | Req GET \"/\" _ _ -> http.ok_html \"<h1>Welcome to " ++ name ++ "</h1>\"\n" ++
+   "  | Req GET \"/health\" _ _ -> http.ok_json \"{\\\"status\\\":\\\"ok\\\"}\"\n" ++
+   "  | Req _ path _ _ -> http.not_found (\"Not found: \" ++ path)\n" ++
+   "let env_port = env_get \"PORT\"\n" ++
+   "let port = if is_valid_int env_port then int_of_string env_port else 8080\n" ++
+   "let _ = println (\"Listening on http://127.0.0.1:\" ++ to_string port)\n" ++
+   "http.http_serve \"127.0.0.1\" port router\n")
+
+let template_web_test _ =
+  ("-- Web route smoke test\n" ++
+   "let http = import \"std/http\"\n" ++
+   "let req = http.parse_request \"GET /health HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n\"\n" ++
+   "let res =\n" ++
+   "  match req with\n" ++
+   "  | Req GET \"/health\" _ _ -> http.ok_json \"{\\\"status\\\":\\\"ok\\\"}\"\n" ++
+   "  | _ -> http.not_found \"not found\"\n" ++
+   "let wire = http.format_response res\n" ++
+   "let _ = if not (str_starts_with wire \"HTTP/1.1 200 OK\") then panic \"bad http response\" else ()\n" ++
+   "println \"web tests passed\"\n")
+
+let cmd_new kind target_dir =
+  let _ = validate_kind kind in
+  let name = basename_path target_dir in
+  let entry = default_entry_for kind in
+  let m = Manifest name "0.2.0" kind entry true "" [] in
+  let _ = save_manifest (join_path target_dir "build.cml") m in
+  let _ =
+    if kind == "lib" then
+      let _ = write_file_mkdir (join_path target_dir "src/lib.cml") (template_lib_source name) in
+      write_file_mkdir (join_path target_dir "tests/test_main.cml") (template_lib_test name)
+    else if kind == "console" then
+      let _ = write_file_mkdir (join_path target_dir "src/main.cml") (template_console_source name) in
+      write_file_mkdir (join_path target_dir "tests/test_main.cml") (template_console_test name)
+    else
+      let _ = write_file_mkdir (join_path target_dir "src/main.cml") (template_web_source name) in
+      write_file_mkdir (join_path target_dir "tests/test_main.cml") (template_web_test name)
+  in
+  let _ = write_file_mkdir (join_path target_dir "README.md") ("# " ++ name ++ "\n\nCommonML `" ++ kind ++ "` project.\n\n```sh\ncml build\ncml test\ncml run\n```\n") in
+  println ("Created CommonML " ++ kind ++ " project in " ++ target_dir)
+
+let cmd_init proj_dir kind =
+  let _ = validate_kind kind in
+  let m_path = join_path proj_dir "build.cml" in
+  if file_exists m_path then panic ("pkg error: build.cml already exists in " ++ proj_dir)
+  else
+    let name = basename_path proj_dir in
+    let nm = if name == "" || name == "." then "app" else name in
+    let entry = default_entry_for kind in
+    let m = Manifest nm "0.2.0" kind entry true "" [] in
+    let _ = save_manifest m_path m in
+    let entry_path = join_path proj_dir entry in
+    let _ =
+      if not (file_exists entry_path) then
+        if kind == "lib" then write_file_mkdir entry_path (template_lib_source nm)
+        else if kind == "console" then write_file_mkdir entry_path (template_console_source nm)
+        else write_file_mkdir entry_path (template_web_source nm)
+      else ()
+    in
+    let test_path = join_path proj_dir "tests/test_main.cml" in
+    let _ =
+      if not (file_exists test_path) then
+        if kind == "lib" then write_file_mkdir test_path (template_lib_test nm)
+        else if kind == "console" then write_file_mkdir test_path (template_console_test nm)
+        else write_file_mkdir test_path (template_web_test nm)
+      else ()
+    in
+    println ("Initialized CommonML " ++ kind ++ " project in " ++ proj_dir)
+
+let cmd_add proj_dir dep_name dep_source =
+  let m_path = join_path proj_dir "build.cml" in
+  let m = load_manifest m_path in
+  let m2 =
+    match m with
+    | Manifest name ver kind entry legacy output deps ->
+        let rec upsert xs found acc =
+          match xs with
+          | [] -> list_rev (if found then acc else Dep dep_name dep_source :: acc)
+          | Dep dn dp :: rest ->
+              if dn == dep_name then upsert rest true (Dep dn dep_source :: acc)
+              else upsert rest found (Dep dn dp :: acc)
+        in
+        Manifest name ver kind entry legacy output (upsert deps false [])
+  in
+  let _ = save_manifest m_path m2 in
+  let resolved = resolve_dependencies proj_dir in
+  let _ = write_lockfile proj_dir resolved in
+  println ("Added dependency '" ++ dep_name ++ "' -> " ++ dep_source)
+
+let cmd_install proj_dir =
+  let m = load_manifest (join_path proj_dir "build.cml") in
+  let resolved = resolve_dependencies proj_dir in
+  let _ = write_lockfile proj_dir resolved in
+  match m with
+  | Manifest name _ _ _ _ _ _ ->
+      println ("Installed " ++ to_string (list_len resolved) ++ " dependency package(s) for '" ++ name ++ "'")
+
+let cmd_list proj_dir =
+  let m = load_manifest (join_path proj_dir "build.cml") in
+  let resolved = resolve_dependencies proj_dir in
+  match m with
+  | Manifest name ver kind entry _ _ _ ->
+      let _ = println (name ++ " v" ++ ver ++ " [" ++ kind ++ "] (" ++ entry ++ ")") in
+      if is_empty resolved then println "  (no dependencies)"
+      else
+        let rec show xs =
+          match xs with
+          | [] -> ()
+          | (dn, dir, _) :: rest ->
+              let _ = println ("  - " ++ dn ++ " -> " ++ dir) in
+              show rest
+        in
+        show resolved

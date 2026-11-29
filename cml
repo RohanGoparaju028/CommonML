@@ -1,0 +1,12 @@
+#!/bin/sh
+# Launch the self-hosted CommonML compiler, build tool, and package manager.
+set -eu
+CML_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export CML_ROOT
+compiler=${CML_COMPILER:-"$CML_ROOT/build/native/cml"}
+if [ ! -x "$compiler" ]; then
+    echo "Bootstrap the native compiler with ./bootstrap-native" >&2
+    exit 1
+fi
+export CML_COMPILER="$compiler"
+exec "$compiler" "$@"

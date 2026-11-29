@@ -1,0 +1,18 @@
+let core = import "std/core"
+let json = import "std/json"
+
+let v = vec_new ()
+let _ = vec_push v 10
+let _ = vec_push v 20
+let _ = vec_push v 30
+
+let d = dict_new ()
+let _ = dict_set d "k" 99
+
+let j = json.json_parse "{\"name\":\"CommonML\",\"ver\":2,\"ok\":true}"
+let name = json.json_get_str "name" j
+let ver = json.json_get_int "ver" j
+let ok = json.json_get_bool "ok" j
+
+let xs = core.list_map (func x -> x * 2) [1, 2, 3]
+let _ = println (name ++ ":" ++ to_string ver ++ ":" ++ to_string ok ++ ":" ++ to_string (vec_len v) ++ ":" ++ to_string (dict_get d "k") ++ ":" ++ to_string (list_nth xs 2))

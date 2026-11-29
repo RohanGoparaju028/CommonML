@@ -1,0 +1,98 @@
+-- Mach-O arm64 relocatable objects. Section and symbol offsets are in bytes.
+let byte n = char_from_code (n & 255)
+let u32 n = byte n ++ byte (n >> 8) ++ byte (n >> 16) ++ byte (n >> 24)
+let u64 n = u32 n ++ u32 (n >> 32)
+let rec zeros n = if n <= 0 then "" else byte 0 ++ zeros (n - 1)
+let name16 s = s ++ zeros (16 - str_len s)
+let align8 n = (n + 7) & (-8)
+
+let Object = struct:
+                 words: Vector Int
+                 data: Vector String
+                 size: Int
+                 symbols: Vector (String * Int * Int)
+                 ids: Dict String Int
+                 relocs: Vector (Int * Int * Int)
+
+let create _ = Object {words = vec_new (), data = vec_new (), size = 0,
+                        symbols = vec_new (), ids = dict_new (), relocs = vec_new ()}
+
+let symbol object_arg name =
+  let obj:Object = object_arg
+  if dict_has obj.ids name then dict_get obj.ids name
+  else
+    let id = vec_len obj.symbols
+    vec_push obj.symbols (name, 0, 0)
+    dict_set obj.ids name id
+    id
+
+let define object_arg name section offset =
+  let obj:Object = object_arg
+  let id = symbol obj name in
+  vec_set obj.symbols id (name, section, offset)
+
+let data_symbol object_arg name contents =
+  let obj:Object = object_arg
+  let padding = align8 obj.size - obj.size
+  vec_push obj.data (zeros padding)
+  define obj name 2 (obj.size + padding)
+  vec_push obj.data contents
+  obj.size = obj.size + padding + str_len contents
+
+let relocate object_arg name kind =
+  let obj:Object = object_arg
+  vec_push obj.relocs (4 * vec_len obj.words, symbol obj name, kind)
+
+let section name segment address size offset reloc nreloc flags =
+  (name16 name ++ name16 segment ++ u64 address ++ u64 size ++ u32 offset ++
+  u32 3 ++ u32 reloc ++ u32 nreloc ++ u32 flags ++ zeros 12)
+
+let serialize object_arg =
+  let obj:Object = object_arg
+  let text_size = 4 * vec_len obj.words in
+  let data_addr = align8 text_size in
+  let file_size = data_addr + obj.size in
+  let commands = 232 + 24 + 24 in
+  let start = 32 + commands in
+  let reloc_off = align8 (start + file_size) in
+  let sym_off = reloc_off + 8 * vec_len obj.relocs in
+  let strings_off = sym_off + 16 * vec_len obj.symbols in
+  let strings = vec_new () in
+  let entries = vec_new () in
+  let rec symbols xs name_off =
+    match xs with
+    | [] -> name_off
+    | (nm, sect, off) :: rest ->
+        let name = "_" ++ nm ++ byte 0 in
+        let typ = if sect == 0 then 1 else if nm == "main" then 15 else 14 in
+        let address = if sect == 2 then data_addr + off else off in
+        let _ = vec_push strings name in
+        let _ = vec_push entries (u32 name_off ++ byte typ ++ byte sect ++ zeros 2 ++ u64 address) in
+        symbols rest (name_off + str_len name)
+  in
+  let string_size = symbols (vec_to_list obj.symbols) 1 in
+  let reloc r =
+    match r with
+    | (off, id, kind) ->
+        let pcrel = if kind == 4 then 0 else 1 in
+        u32 off ++ u32 (id | (pcrel << 24) | (2 << 25) | (1 << 27) | (kind << 28))
+  in
+  let packed f xs =
+    let rec go ys acc =
+      match ys with
+      | [] -> str_concat_list (list_rev acc)
+      | h :: t -> go t (f h :: acc)
+    in
+    go xs []
+  in
+  let header = u32 4277009103 ++ u32 16777228 ++ u32 0 ++ u32 1 ++ u32 3 ++ u32 commands ++ zeros 8 in
+  let segment = (u32 25 ++ u32 232 ++ zeros 16 ++ u64 0 ++ u64 file_size ++ u64 start ++ u64 file_size ++
+                u32 7 ++ u32 7 ++ u32 2 ++ u32 0) in
+  let text = section "__text" "__TEXT" 0 text_size start reloc_off (vec_len obj.relocs) 2147484672 in
+  let data = section "__data" "__DATA" data_addr obj.size (start + data_addr) 0 0 0 in
+  let version = u32 50 ++ u32 24 ++ u32 1 ++ u32 720896 ++ u32 0 ++ u32 0 in
+  let symtab = u32 2 ++ u32 24 ++ u32 sym_off ++ u32 (vec_len obj.symbols) ++ u32 strings_off ++ u32 string_size in
+  str_concat_list [header, segment, text, data, version, symtab,
+                   packed u32 (vec_to_list obj.words), zeros (data_addr - text_size), str_concat_list (vec_to_list obj.data),
+                   zeros (reloc_off - start - file_size), packed reloc (list_rev (vec_to_list obj.relocs)),
+                   str_concat_list (vec_to_list entries), byte 0, str_concat_list (vec_to_list strings)]

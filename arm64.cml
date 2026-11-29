@@ -1,0 +1,241 @@
+-- Instruction selection for the IR emitted by llvm_codegen.cml.
+-- Keep virtual registers in frame slots. x9-x17 are scratch registers.
+let mo = import "macho.cml"
+
+let strip_first s = str_sub s 1 (str_len s - 1)
+let word_at xs n = list_nth xs n
+let emit object_arg instruction =
+  let obj:Object = object_arg
+  vec_push obj.words instruction
+let rec for_items f xs =
+  match xs with
+  | [] -> ()
+  | h :: t -> let _ = f h in for_items f t
+
+let immediate obj rd value =
+  let _ = emit obj (3531603968 | ((value & 65535) << 5) | rd) in
+  let rec high part =
+    if part == 4 then ()
+    else
+      let bits = (value >> (16 * part)) & 65535 in
+      let _ = if bits == 0 then () else emit obj (4068474880 | (part << 21) | (bits << 5) | rd) in
+      high (part + 1)
+  in
+  high 1
+
+let stack_address obj rd offset =
+  if offset < 4096 then emit obj (2432697312 | (offset << 10) | rd)
+  else
+    let _ = immediate obj 16 offset in
+    emit obj (2335204320 | rd)
+
+let stack_io obj load reg offset =
+  let op = if load then 4181721088 else 4177526784 in
+  if offset < 32768 then emit obj (op | ((offset / 8) << 10) | (31 << 5) | reg)
+  else
+    let _ = stack_address obj 17 offset in
+    emit obj (op | (17 << 5) | reg)
+
+let address obj rd sym =
+  let _ = mo.relocate obj sym 3 in
+  let _ = emit obj (2415919104 | rd) in
+  let _ = mo.relocate obj sym 4 in
+  emit obj (2432696320 | (rd << 5) | rd)
+
+let call_symbol obj sym =
+  let _ = mo.relocate obj sym 2 in
+  emit obj 2483027968
+
+let hex_value b =
+  if b >= 48 && b <= 57 then b - 48
+  else if b >= 65 && b <= 70 then b - 55
+  else panic "invalid hex digit in IR string"
+
+let string_data line =
+  let start = str_index_of line "c\"" + 2 in
+  let rec bytes i acc =
+    if i == str_len line - 1 then str_concat_list (list_rev acc)
+    else if str_byte_at line i == 92 then
+      let b = 16 * hex_value (str_byte_at line (i + 1)) + hex_value (str_byte_at line (i + 2)) in
+      bytes (i + 3) (char_from_code b :: acc)
+    else bytes (i + 1) (str_sub line i 1 :: acc)
+  in
+  bytes start []
+
+-- Tokenize a single compiler-generated instruction (string constants are read separately).
+let words line =
+  let n = str_len line in
+  let separator b = b <= 32 || b == 40 || b == 41 || b == 44 || b == 91 || b == 93 in
+  let rec go i start acc =
+    if i == n then list_rev (if i == start then acc else str_sub line start (i - start) :: acc)
+    else if separator (str_byte_at line i) then
+      go (i + 1) (i + 1) (if i == start then acc else str_sub line start (i - start) :: acc)
+    else go (i + 1) start acc
+  in
+  go 0 0 []
+
+let function_code object_arg name lines =
+  let obj:Object = object_arg
+  let slots = dict_new ()
+  let labels = dict_new ()
+  let jumps = vec_new ()
+  -- Keep the first 128 bytes free for outgoing call arguments.
+  let size = vec_from_list [128]
+  let allocate nm count is_address =
+    dict_set slots nm (vec_get size 0, is_address)
+    vec_set size 0 (vec_get size 0 + 8 * count)
+  allocate "%env" 1 false
+  allocate "%args" 1 false
+  let rec plan xs =
+    match xs with
+    | [] -> ()
+    | row :: rest ->
+        let _ = match row with
+                | dst :: "=" :: "alloca" :: count :: _ ->
+                    allocate dst (if count == "ptr" then 1 else int_of_string count) true
+                | dst :: "=" :: _ -> allocate dst 1 false
+                | _ -> ()
+        in
+        plan rest
+  let _ = plan lines
+  let _ = mo.define obj name 1 (4 * vec_len obj.words)
+  let _ = emit obj 2847898621
+  let _ = emit obj 2432697341
+  let _ = immediate obj 9 ((vec_get size 0 + 15) & (-16))
+  let _ = emit obj 3408487423
+  let _ = stack_io obj false 0 128
+  let _ = stack_io obj false 1 136
+  let operand rd op =
+    if op == "%argc" then stack_io obj true rd 128
+    else if op == "%argv" then stack_io obj true rd 136
+    else if str_starts_with op "%" then
+      let (offset, addr) = dict_get slots op in
+      if addr then stack_address obj rd offset else stack_io obj true rd offset
+    else if str_starts_with op "@" then address obj rd (strip_first op)
+    else immediate obj rd (if op == "null" then 0 else int_of_string op)
+  let save dst rd =
+    let (off, _) = dict_get slots dst in
+    stack_io obj false rd off
+  let jump label =
+    vec_push jumps (vec_len obj.words, strip_first label)
+    emit obj 335544320
+  let call dst result target args =
+    -- Evaluate floating literals through strtod, before loading argument registers.
+    let rec floats xs index =
+      match xs with
+      | "double" :: v :: tail_args ->
+          let _ =
+            if str_starts_with v "%" then operand 9 v
+            else
+              let literal = "fp_" ++ to_string (vec_len obj.words) in
+              let _ = mo.data_symbol obj literal (v ++ char_from_code 0) in
+              let _ = address obj 0 literal in
+              let _ = immediate obj 1 0 in
+              let _ = call_symbol obj "strtod" in
+              emit obj 2657484809
+          in
+          let _ = if index >= 8 then panic "more than eight floating arguments" else stack_io obj false 9 (64 + index * 8) in
+          floats tail_args (index + 1)
+      | _ :: _ :: tail_args -> floats tail_args index
+      | [] -> ()
+      | _ -> panic "invalid call arguments"
+    in
+    let rec registers xs ng nf stack =
+      match xs with
+      | "double" :: _ :: rest ->
+          let _ = stack_io obj true 9 (64 + nf * 8) in
+          let _ = emit obj (2657550624 | nf) in
+          registers rest ng (nf + 1) stack
+      | ty :: v :: rest ->
+          if ng < 8 then
+            let _ = operand ng v in registers rest (ng + 1) nf stack
+          else
+            let width = if ty == "i32" then 4 else 8 in
+            let off = ((stack + width - 1) / width) * width in
+            let _ = if off + width > 64 then panic "outgoing argument area exceeded" else () in
+            let _ = operand 9 v in
+            let op = if width == 4 then 3103784960 else 4177526784 in
+            let _ = emit obj (op | ((off / width) << 10) | (31 << 5) | 9) in
+            registers rest ng nf (off + width)
+      | [] -> ()
+      | _ -> panic "invalid call signature"
+    in
+    let _ = floats args 0 in
+    let _ = registers args 0 0 0 in
+    let _ = call_symbol obj (strip_first target) in
+    let _ = if result == "double" then emit obj 2657484800 else () in
+    if dst == "" then () else save dst 0
+  let rec instruction row =
+    match row with
+    | dst :: "=" :: "tail" :: rest -> instruction (dst :: "=" :: rest)
+    | dst :: "=" :: "call" :: ty :: sym :: args -> call dst ty sym args
+    | "call" :: ty :: sym :: args -> call "" ty sym args
+    | dst :: "=" :: "alloca" :: _ -> ()
+    | [dst, "=", "load", _, "ptr", ptr] ->
+        let _ = operand 9 ptr in
+        let _ = emit obj 4181721385 in save dst 9
+    | ["store", _, value, "ptr", ptr] ->
+        let _ = operand 10 value in
+        let _ = operand 9 ptr in emit obj 4177527082
+    | dst :: "=" :: "getelementptr" :: args ->
+        let backwards = list_rev args in
+        let idx = int_of_string (head backwards) in
+        let base = if head args == "ptr" then word_at args 2 else word_at args 4 in
+        let _ = operand 9 base in
+        let _ = immediate obj 10 (idx * 8) in
+        let _ = emit obj 2332688681 in save dst 9
+    | [dst, "=", "icmp", "ne", ty, value, "0"] ->
+        let _ = operand 9 value in
+        let _ = emit obj (if ty == "i32" then 1895825727 else 4043309375) in
+        let _ = emit obj 2594113513 in save dst 9
+    | [dst, "=", conversion, _, value, "to", _] ->
+        let _ = operand 9 value in
+        let _ =
+          if conversion == "sext" then emit obj 2470477097
+          else if conversion == "trunc" || conversion == "zext" then emit obj 705233897
+          else panic ("unknown conversion " ++ conversion)
+        in save dst 9
+    | ["br", "label", target] -> jump target
+    | ["br", "i1", test, "label", yes, "label", no] ->
+        let _ = operand 9 test in
+        let _ = emit obj 3019898953 in
+        let _ = jump yes in jump no
+    | ["ret", _, value] ->
+        let _ = operand 0 value in
+        let _ = emit obj 2432697279 in
+        let _ = emit obj 2831252477 in emit obj 3596551104
+    | ["unreachable"] -> emit obj 3558866944
+    | [label] ->
+        if str_ends_with label ":" then dict_set labels (str_sub label 0 (str_len label - 1)) (vec_len obj.words)
+        else panic ("unknown instruction " ++ label)
+    | _ -> panic ("unknown native IR instruction " ++ to_string row)
+  let _ = for_items instruction lines
+  let fix pending =
+    match pending with
+    | (at, dest) ->
+        let delta = dict_get labels dest - at in
+        vec_set obj.words at (335544320 | (delta & 67108863))
+  for_items fix (vec_to_list jumps)
+
+let compile ir =
+  let obj = mo.create () in
+  let rec top xs =
+    match xs with
+    | [] -> mo.serialize obj
+    | line :: rest ->
+        if str_starts_with line "@" then
+          let nm = str_sub line 1 (str_index_of line " " - 1) in
+          let value = if str_index_of line "constant [" >= 0 then string_data line else mo.u64 0 in
+          let _ = mo.data_symbol obj nm value in
+          top rest
+        else if str_starts_with line "define " then
+          let nm = strip_first (word_at (words line) 2) in
+          let rec body ys acc =
+            match ys with
+            | "}" :: remaining ->
+                let _ = function_code obj nm (list_rev acc) in top remaining
+            | h :: t -> body t (words h :: acc)
+            | [] -> panic "unterminated IR function"
+          in body rest []
+        else top rest
+  in top (str_split ir "\n")

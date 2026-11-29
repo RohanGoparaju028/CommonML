@@ -89,3 +89,18 @@ let http_serve host port handler =
 let http_get host port path =
   let req = "GET " ++ path ++ " HTTP/1.1\r\nHost: " ++ host ++ "\r\nConnection: close\r\n\r\n"
   net.tcp_request_once host port req 65536
+
+let http_post host port path content_type body =
+  let cl = to_string (str_len body)
+  let req =
+    ("POST " ++ path ++ " HTTP/1.1\r\nHost: " ++ host ++ "\r\nContent-Type: " ++
+     content_type ++ "\r\nContent-Length: " ++ cl ++ "\r\nConnection: close\r\n\r\n" ++ body)
+  net.tcp_request_once host port req 262144
+
+let http_post_json host port path body =
+  http_post host port path "application/json" body
+
+let http_response_body raw =
+  let sep_idx = str_index_of raw "\r\n\r\n"
+  if sep_idx >= 0 then str_sub raw (sep_idx + 4) (str_len raw - sep_idx - 4)
+  else raw

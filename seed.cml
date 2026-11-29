@@ -1,0 +1,8 @@
+-- One-time bridge from the previous native CommonML compiler.
+let mod = import "module_loader.cml"
+let tc = import "typecheck.cml"
+let cg = import "llvm_codegen.cml"
+let args = cli_args ()
+let stmts = mod.bundle_entry (head args) "stdlib"
+let _ = tc.check_program_stmts stmts
+write_file (list_nth args 1) (cg.compile_program_to_llvm stmts false)

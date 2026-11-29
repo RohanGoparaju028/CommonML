@@ -4,6 +4,7 @@
   "scopeName": "source.commonml",
   "patterns": [
     { "include": "#comments" },
+    { "include": "#interpolated_strings" },
     { "include": "#strings" },
     { "include": "#numbers" },
     { "include": "#macros" },
@@ -15,6 +16,11 @@
   "repository": {
     "comments": {
       "patterns": [
+        {
+          "name": "comment.block.documentation.commonml",
+          "begin": "'''",
+          "end": "'''"
+        },
         {
           "name": "comment.line.double-dash.commonml",
           "match": "--.*$"
@@ -35,6 +41,25 @@
           "name": "comment.block.c.commonml",
           "begin": "/\\*",
           "end": "\\*/"
+        }
+      ]
+    },
+    "interpolated_strings": {
+      "name": "string.interpolated.commonml",
+      "begin": "\\$\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.commonml",
+          "match": "\\\\[ntr\\\\\"0{}]"
+        },
+        {
+          "name": "meta.embedded.expression.commonml",
+          "begin": "\\{",
+          "end": "\\}",
+          "patterns": [
+            { "include": "$self" }
+          ]
         }
       ]
     },
@@ -77,15 +102,15 @@
       "patterns": [
         {
           "name": "keyword.control.commonml",
-          "match": "\\b(if|then|else|match|with|begin|end|import|while|for|each|break|continue|defer|close)\\b"
+          "match": "\\b(if|then|else|match|with|begin|end|import|while|for|each|break|continue|defer|close|return)\\b"
         },
         {
           "name": "keyword.declaration.commonml",
-          "match": "\\b(let|var|rec|in|func|type|struct|macro|quote|new)\\b"
+          "match": "\\b(let|val|var|rec|in|func|type|struct|macro|quote|new|extern)\\b"
         },
         {
           "name": "storage.type.primitive.commonml",
-          "match": "\\b(i8|i16|i32|i64|isize|u8|u16|u32|u64|usize|f32|f64|bool|str|string|unit|void|int|float)\\b"
+          "match": "\\b(i8|i16|i32|i64|isize|u8|u16|u32|u64|usize|f32|f64|bool|str|string|unit|void|int|float|Unit)\\b"
         }
       ]
     },
@@ -93,7 +118,7 @@
       "patterns": [
         {
           "name": "constant.language.boolean.commonml",
-          "match": "\\b(true|false)\\b"
+          "match": "\\b(true|false|None)\\b"
         },
         {
           "name": "constant.language.unit.commonml",

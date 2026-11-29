@@ -1,0 +1,11 @@
+type numeric_zero = i32 | None;
+
+let div = func(a:i32, b:i32) -> numeric_zero:
+              if (b == 0):
+                  return None;
+              else:
+                  return a / b;
+
+let main = func(args:string[]) -> !Unit:
+               val a, b = args[0].i32, args[1].i32;
+               return div(a, b);

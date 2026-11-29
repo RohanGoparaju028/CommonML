@@ -1,0 +1,7 @@
+-- CommonML project manifest
+let name = "commonml"
+let version = "0.2.0"
+let kind = "compiler"
+let entry = "main.cml"
+let legacy = true
+let output = "build/native/cml"

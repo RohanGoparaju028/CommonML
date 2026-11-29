@@ -5,55 +5,57 @@ title: Install CommonML
 
 # Install CommonML (Windows, macOS, Linux)
 
-CommonML distributes native installers generated via CPack in GitHub Releases so you can run `cml` and `cmlc` directly without invoking CMake manually.
+CommonML installs as a single native `cml` CLI (compiler, build system, test runner, and package manager).
 
-## Prebuilt Installers
+## Quick One-Line Install
 
-Download the package for your platform from the [GitHub Releases](https://github.com/RohanGoparaju028/CommonML/releases) page:
+### macOS & Linux
+
+```sh
+curl -fsSL https://rohangoparaju028.github.io/CommonML/install.sh | sh
+```
+
+### Windows (PowerShell)
+
+```powershell
+irm https://rohangoparaju028.github.io/CommonML/install.ps1 | iex
+```
+
+Verify installation from any directory:
+
+```sh
+cml --version
+cml new my_app
+cd my_app
+cml run
+```
+
+## Prebuilt Release Installers
+
+Download platform installers from [GitHub Releases](https://github.com/RohanGoparaju028/CommonML/releases):
 
 | OS | Package Format | What it installs |
 | --- | --- | --- |
-| **Windows (x64)** | `.msi` (WiX installer) or `.zip` | `cml.exe`, `cmlc.exe`, `commonml.exe`, stdlib, editors, and `share\commonml\windows\register_cml.cmd` |
-| **macOS** | `.pkg` (`productbuild`) or `.tar.gz` | `/usr/local/bin/cml`, `cmlc`, `commonml`, stdlib, editors, and `Info.plist` UTI metadata |
-| **Linux** | `.deb` / `.rpm` / `.tar.gz` | `/usr/bin/cml`, `cmlc`, `commonml`, stdlib, editors, and XDG MIME (`commonml.xml`) |
+| **Windows (x64)** | `.zip` + `install.ps1` | `cml.exe`, runtime, stdlib, and editors |
+| **macOS** | `.pkg` or `.tar.gz` | `/usr/local/bin/cml`, runtime, stdlib, and editors |
+| **Linux** | `.deb` or `.tar.gz` | `/usr/bin/cml`, runtime, stdlib, editors, and XDG MIME (`commonml.xml`) |
 
-### Windows (`.msi`)
+### Linux (`.deb`)
 
-1. Run `commonml-<version>-win64.msi`.
-2. Add `C:\Program Files\CommonML\bin` to `PATH` if not added automatically, and optionally run `register_cml.cmd` to associate `.cml` and `.cmlbc` files.
-3. Verify in PowerShell or CMD:
-
-```powershell
-cmlc --version
-cml run hello.cml
+```sh
+sudo dpkg -i commonml-*-Linux.deb
+sudo update-mime-database /usr/share/mime
 ```
 
 ### macOS (`.pkg`)
 
-1. Open `commonml-<version>-Darwin.pkg` and follow the installer prompt (installs to `/usr/local`).
-2. Verify in Terminal:
+Open `commonml-*-Darwin.pkg` (or run `sudo installer -pkg commonml-*-Darwin.pkg -target /`).
+
+## Build & Install From Source (No CMake)
 
 ```sh
-cmlc --version
-cml run hello.cml
-```
-
-### Linux (`.deb` / `.rpm`)
-
-Debian / Ubuntu:
-
-```sh
-sudo dpkg -i commonml-*-Linux.deb
-```
-
-Fedora / RHEL:
-
-```sh
-sudo rpm -i commonml-*-Linux.rpm
-```
-
-Update MIME database (handled automatically or manually via):
-
-```sh
-sudo update-mime-database /usr/share/mime
+git clone https://github.com/RohanGoparaju028/CommonML.git
+cd CommonML
+./bootstrap-native
+./install.sh
 ```

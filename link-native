@@ -1,0 +1,25 @@
+#!/bin/sh
+# Link a CommonML-generated object against the installed runtime and system libraries (macOS & Linux).
+set -eu
+object=$1
+output=$2
+shift 2
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+rt_obj=${CML_RUNTIME_OBJECT:-${CML_ROOT:-$root}/build/native/runtime.o}
+case "$(uname -s)" in
+    Darwin)
+        arch=$(uname -m)
+        sdk=$(xcrun --sdk macosx --show-sdk-path)
+        version=$(xcrun --sdk macosx --show-sdk-version)
+        exec /usr/bin/ld -arch "$arch" -platform_version macos 11.0 "$version" -syslibroot "$sdk" \
+            -o "$output" "$object" "$rt_obj" "$@" -lSystem
+        ;;
+    MINGW*|MSYS*|CYGWIN*)
+        cc=${CML_CC:-$(command -v clang || command -v gcc)}
+        exec "$cc" -O2 -o "$output" "$object" "$rt_obj" "$@" -lws2_32
+        ;;
+    *)
+        cc=${CML_CC:-$(command -v clang || command -v cc || command -v gcc)}
+        exec "$cc" -O2 -o "$output" "$object" "$rt_obj" "$@" -lm
+        ;;
+esac

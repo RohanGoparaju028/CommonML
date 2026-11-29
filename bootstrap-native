@@ -1,0 +1,114 @@
+#!/bin/sh
+# Bootstrap or upgrade the native CommonML compiler on macOS, Linux, or MSYS2/Git Bash.
+# Usage: ./bootstrap-native [path/to/seed-binary]
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+cd "$root"
+
+os=$(uname -s)
+arch=$(uname -m)
+mkdir -p build/native
+work=$(mktemp -d "$root/build/native/bootstrap.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+cc=${CML_CC:-${CC:-}}
+if [ -z "$cc" ]; then
+    for cand in clang cc gcc; do
+        if command -v "$cand" >/dev/null 2>&1; then cc=$(command -v "$cand"); break; fi
+    done
+fi
+if [ -z "$cc" ]; then
+    echo "No C compiler (clang, cc, or gcc) found in PATH." >&2
+    exit 1
+fi
+
+llvm_bin=${LLVM_BIN:-}
+if [ -z "$llvm_bin" ] && command -v llc >/dev/null 2>&1; then
+    llvm_bin=$(dirname "$(command -v llc)")
+fi
+if [ -z "$llvm_bin" ]; then
+    for dir in /opt/homebrew/opt/llvm/bin /opt/homebrew/opt/llvm@*/bin /usr/local/opt/llvm/bin; do
+        if [ -x "$dir/llc" ]; then llvm_bin=$dir; break; fi
+    done
+fi
+
+# Compile runtime object
+case "$os" in
+    Darwin)
+        "$cc" -mmacosx-version-min=11.0 -O2 -c runtime/cml_rt.c -o "$work/runtime.o"
+        extra_libs=""
+        ;;
+    MINGW*|MSYS*|CYGWIN*)
+        "$cc" -O2 -c runtime/cml_rt.c -o "$work/runtime.o"
+        extra_libs="-lws2_32"
+        ;;
+    *)
+        "$cc" -O2 -c runtime/cml_rt.c -o "$work/runtime.o"
+        extra_libs="-lm"
+        ;;
+esac
+
+export CML_ROOT="$root" CML_RUNTIME_OBJECT="$work/runtime.o"
+
+seed=""
+if [ "$#" -ge 1 ]; then
+    seed=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+else
+    for cand in "$root/build/native/cml" "$root/build/cml"; do
+        if [ -x "$cand" ]; then seed=$cand; break; fi
+    done
+fi
+
+if [ -z "$seed" ] || [ ! -x "$seed" ]; then
+    if [ ! -f "$root/runtime/cml_seed.c" ]; then
+        echo "No seed binary and no runtime/cml_seed.c found." >&2
+        exit 2
+    fi
+    "$cc" -O2 -o "$work/seed" "$root/runtime/cml_seed.c" "$work/runtime.o" $extra_libs
+    seed="$work/seed"
+fi
+
+compile_ir_to_obj() {
+    ir_in=$1
+    obj_out=$2
+    if "$cc" --version 2>/dev/null | grep -qi clang; then
+        "$cc" -Wno-override-module -x ir -O2 -c "$ir_in" -o "$obj_out"
+    elif [ -n "$llvm_bin" ] && [ -x "$llvm_bin/llc" ]; then
+        "$llvm_bin/llc" -O=1 -filetype=obj "$ir_in" -o "$obj_out"
+    else
+        return 1
+    fi
+}
+
+link_obj() {
+    obj_in=$1
+    exe_out=$2
+    if [ "$os" = "Darwin" ]; then
+        ./link-native "$obj_in" "$exe_out"
+    else
+        "$cc" -O2 -o "$exe_out" "$obj_in" "$work/runtime.o" $extra_libs
+    fi
+}
+
+if "$cc" --version 2>/dev/null | grep -qi clang || [ -n "$llvm_bin" ]; then
+    export CML_BACKEND=llvm
+else
+    export CML_BACKEND=c
+fi
+
+if "$seed" --check --legacy seed.cml >/dev/null 2>&1 && ! "$seed" --check --legacy main.cml >/dev/null 2>&1; then
+    "$seed" --legacy --emit-llvm -o "$work/bridge.ll" seed.cml
+    compile_ir_to_obj "$work/bridge.ll" "$work/bridge.o"
+    link_obj "$work/bridge.o" "$work/bridge"
+    "$work/bridge" main.cml "$work/compiler.ll"
+    compile_ir_to_obj "$work/compiler.ll" "$work/compiler.o"
+    link_obj "$work/compiler.o" "$work/compiler"
+else
+    "$seed" --legacy -o "$work/compiler" main.cml
+fi
+
+"$work/compiler" -o "$work/add" examples/add.cml
+test "$("$work/add")" = "5"
+mv "$work/runtime.o" build/native/runtime.o
+mv "$work/compiler" build/native/cml
+echo "Native compiler ready ($os $arch). Try ./cml run examples/arguments.cml -- 12 10 8"

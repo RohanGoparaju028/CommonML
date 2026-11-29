@@ -1,0 +1,199 @@
+-- CommonML JSON Parser & Serializer (Pure CommonML)
+let core = import "std/core"
+
+type Json =
+  | JNull
+  | JBool Bool
+  | JNumber Float
+  | JString String
+  | JArray (List Json)
+  | JObject (List (String * Json))
+
+let json_escape s =
+  let n = str_len s in
+  let rec go i acc =
+    if i >= n then str_concat_list (list_rev acc)
+    else
+      let b = str_byte_at s i in
+      let part =
+        if b == 34 then "\\\""
+        else if b == 92 then "\\\\"
+        else if b == 10 then "\\n"
+        else if b == 13 then "\\r"
+        else if b == 9 then "\\t"
+        else char_from_code b
+      in
+      go (i + 1) (part :: acc)
+  in
+  "\"" ++ go 0 [] ++ "\""
+
+let rec json_stringify j =
+  match j with
+  | JNull -> "null"
+  | JBool b -> if b then "true" else "false"
+  | JNumber x ->
+      let ix = int_of_float x in
+      if float_of_int ix == x then to_string ix
+      else to_string x
+  | JString s -> json_escape s
+  | JArray xs ->
+      let parts = core.list_map json_stringify xs in
+      let rec join xs2 =
+        match xs2 with
+        | [] -> ""
+        | x :: [] -> x
+        | x :: rest -> x ++ "," ++ join rest
+      in
+      "[" ++ join parts ++ "]"
+  | JObject kvs ->
+      let parts =
+        core.list_map (func kv ->
+          match kv with
+          | (k, v) -> json_escape k ++ ":" ++ json_stringify v
+        ) kvs
+      in
+      let rec join xs2 =
+        match xs2 with
+        | [] -> ""
+        | x :: [] -> x
+        | x :: rest -> x ++ "," ++ join rest
+      in
+      "{" ++ join parts ++ "}"
+
+let is_ws b = b == 32 || b == 9 || b == 10 || b == 13
+let is_digit b = b >= 48 && b <= 57
+
+let skip_ws s n i =
+  let rec go p =
+    if p < n && is_ws (str_byte_at s p) then go (p + 1) else p
+  in
+  go i
+
+let parse_str s n i =
+  let rec go p acc =
+    if p >= n then panic "json parse error: unterminated string"
+    else
+      let b = str_byte_at s p in
+      if b == 34 then (str_concat_list (list_rev acc), p + 1)
+      else if b == 92 then
+        if p + 1 >= n then panic "json parse error: unterminated escape"
+        else
+          let e = str_byte_at s (p + 1) in
+          let ch =
+            if e == 34 then "\""
+            else if e == 92 then "\\"
+            else if e == 47 then "/"
+            else if e == 110 then "\n"
+            else if e == 114 then "\r"
+            else if e == 116 then "\t"
+            else char_from_code e
+          in
+          go (p + 2) (ch :: acc)
+      else go (p + 1) (char_from_code b :: acc)
+  in
+  go (i + 1) []
+
+let parse_num s n i =
+  let rec scan p is_flt =
+    if p >= n then (p, is_flt)
+    else
+      let b = str_byte_at s p in
+      if is_digit b then scan (p + 1) is_flt
+      else if b == 46 || b == 101 || b == 69 then
+        scan (p + 1) true
+      else if (b == 43 || b == 45) && p > i then
+        let prev = str_byte_at s (p - 1) in
+        if prev == 101 || prev == 69 then scan (p + 1) is_flt
+        else (p, is_flt)
+      else if b == 45 && p == i then scan (p + 1) is_flt
+      else (p, is_flt)
+  in
+  let (np, is_flt) = scan i false in
+  let raw = str_sub s i (np - i) in
+  let val_f = if is_flt then float_of_string raw else float_of_int (int_of_string raw) in
+  (JNumber val_f, np)
+
+let rec parse_val s n i =
+  let p = skip_ws s n i in
+  if p >= n then panic "json parse error: unexpected end of input"
+  else
+    let b = str_byte_at s p in
+    if b == 34 then
+      let (st, p1) = parse_str s n p in
+      (JString st, p1)
+    else if b == 123 then
+      let p1 = skip_ws s n (p + 1) in
+      if p1 < n && str_byte_at s p1 == 125 then (JObject [], p1 + 1)
+      else
+        let rec read_obj q acc =
+          let q1 = skip_ws s n q in
+          if q1 >= n || str_byte_at s q1 != 34 then panic "json parse error: expected object key string"
+          else
+            let (k, q2) = parse_str s n q1 in
+            let q3 = skip_ws s n q2 in
+            if q3 >= n || str_byte_at s q3 != 58 then panic "json parse error: expected ':' in object"
+            else
+              let (v, q4) = parse_val s n (q3 + 1) in
+              let q5 = skip_ws s n q4 in
+              if q5 < n && str_byte_at s q5 == 44 then read_obj (q5 + 1) ((k, v) :: acc)
+              else if q5 < n && str_byte_at s q5 == 125 then (JObject (list_rev ((k, v) :: acc)), q5 + 1)
+              else panic "json parse error: expected ',' or '}' in object"
+        in
+        read_obj p1 []
+    else if b == 91 then
+      let p1 = skip_ws s n (p + 1) in
+      if p1 < n && str_byte_at s p1 == 93 then (JArray [], p1 + 1)
+      else
+        let rec read_arr q acc =
+          let (v, q1) = parse_val s n q in
+          let q2 = skip_ws s n q1 in
+          if q2 < n && str_byte_at s q2 == 44 then read_arr (q2 + 1) (v :: acc)
+          else if q2 < n && str_byte_at s q2 == 93 then (JArray (list_rev (v :: acc)), q2 + 1)
+          else panic "json parse error: expected ',' or ']' in array"
+        in
+        read_arr p1 []
+    else if p + 4 <= n && str_sub s p 4 == "true" then (JBool true, p + 4)
+    else if p + 5 <= n && str_sub s p 5 == "false" then (JBool false, p + 5)
+    else if p + 4 <= n && str_sub s p 4 == "null" then (JNull, p + 4)
+    else if is_digit b || b == 45 then parse_num s n p
+    else panic ("json parse error: unexpected token near '" ++ str_sub s p 1 ++ "'")
+
+let json_parse s =
+  let n = str_len s in
+  let (v, p) = parse_val s n 0 in
+  let p2 = skip_ws s n p in
+  if p2 != n then panic "json parse error: trailing characters"
+  else v
+
+let json_get key j =
+  match j with
+  | JObject kvs ->
+      (match core.list_find (func kv -> match kv with | (k, _) -> k == key) kvs with
+      | None -> core.None
+      | Some (_, v) -> core.Some v)
+  | _ -> core.None
+
+let json_get_str key j =
+  match json_get key j with
+  | Some (JString s) -> s
+  | _ -> ""
+
+let json_get_int key j =
+  match json_get key j with
+  | Some (JNumber x) -> int_of_float x
+  | _ -> 0
+
+let json_get_float key j =
+  match json_get key j with
+  | Some (JNumber x) -> x
+  | _ -> 0.0
+
+let json_get_bool key j =
+  match json_get key j with
+  | Some (JBool b) -> b
+  | _ -> false
+
+let json_get_array key j =
+  match json_get key j with
+  | Some (JArray xs) -> xs
+  | _ -> []

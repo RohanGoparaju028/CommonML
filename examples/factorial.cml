@@ -1,0 +1,12 @@
+let input = import std.io;
+
+let factorial:i32 = func(n:i32) -> i32:
+                        if (n < 2):
+                            return 1;
+                        else:
+                            return n * factorial(n - 1);
+
+let main:Unit = func() -> Unit:
+                    val input:i32 = input.parse.i32;
+                    val result:i32 = factorial(input);
+                    print($"{input}! = {result}");

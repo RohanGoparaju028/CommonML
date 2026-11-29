@@ -1,0 +1,40 @@
+-- CommonML Standard I/O, Parsing, File & Folder Operations
+
+-- Stdin reading and parsing
+let read_line _ = read_line ()
+let parse _ = read_line ()
+let parse_i32 s = int_of_string (str_trim s)
+let parse_int s = int_of_string (str_trim s)
+let parse_f64 s = float_of_string (str_trim s)
+let parse_float s = float_of_string (str_trim s)
+let is_int s = is_valid_int (str_trim s)
+
+-- File operations
+let read_file path = read_file path
+let write_file path content = write_file path content
+let append_file path content = append_file path content
+let file_exists path = file_exists path
+let delete_file path = delete_file path
+let file_size path = file_size path
+let copy_file src dst = copy_file src dst
+let rename_file src dst = rename_file src dst
+
+let open_file path mode = file_open path mode
+let file_open path mode = file_open path mode
+let file_read_line fd = file_read_line fd
+let file_read_all fd = file_read_all fd
+let file_write fd text = file_write fd text
+let close_file fd = file_close fd
+let file_close fd = file_close fd
+
+-- Folder operations
+let make_dir path = make_dir path
+let is_dir path = is_dir path
+let list_dir path = list_dir path
+
+let open_dir path = dir_open path
+let dir_open path = dir_open path
+let read_dir dh = dir_read dh
+let dir_read dh = dir_read dh
+let close_dir dh = dir_close dh
+let dir_close dh = dir_close dh

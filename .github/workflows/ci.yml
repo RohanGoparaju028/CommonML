@@ -16,21 +16,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Bootstrap native CommonML compiler (Unix)
+        if: runner.os != 'Windows'
+        run: ./bootstrap-native
 
-      - name: Build
-        run: cmake --build build --config Release --parallel
+      - name: Bootstrap native CommonML compiler (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: bootstrap-native.cmd
 
-      - name: Run tests
-        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Run native CommonML test suite (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          ./cml test
+          ./cml build
+          ./cml run examples/arguments.cml -- 12 10 8
 
-      - name: Stage 2 smoke test
-        if: matrix.os == 'ubuntu-latest'
+      - name: Run native CommonML test suite (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          cml.cmd test
+          cml.cmd run examples\arguments.cml -- 12 10 8
+
+      - name: Verify build.cml package manager workflow (Unix)
+        if: runner.os != 'Windows'
         run: |
           set -euo pipefail
           tmp_dir="$(mktemp -d)"
-          printf '%s\n' 'println "stage2-ok"' > "$tmp_dir/hello.cml"
-          ./build/cml run stage2/main.cml -- -o "$tmp_dir/hello" "$tmp_dir/hello.cml"
-          output="$("$tmp_dir/hello")"
-          test "$output" = "stage2-ok"
+          ./cml new "$tmp_dir/my_lib" --lib
+          ./cml new "$tmp_dir/my_app"
+          (cd "$tmp_dir/my_app" && "$OLDPWD/cml" add my_lib --path ../my_lib && "$OLDPWD/cml" install && "$OLDPWD/cml" build && "$OLDPWD/cml" test && "$OLDPWD/cml" run -- hi)
+          rm -rf "$tmp_dir"

@@ -1,0 +1,6 @@
+-- A function body starts to the right of its func keyword.
+let add = func(a:i32, b:i32) -> i32:
+              return a + b;
+
+let main:Unit = func() -> Unit:
+                    print(add(2, 3));

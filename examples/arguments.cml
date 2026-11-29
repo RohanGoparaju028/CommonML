@@ -1,0 +1,12 @@
+let main:Unit = func(args:string[]) -> Unit:
+                    '''
+                    Add the first two arguments and subtract the third.
+                    '''
+                    if (args.len < 3):
+                        print($"Expected at least 3 arguments, got {args.len}");
+                    else:
+                        val first:i32 = args[0].i32;
+                        val second:i32 = args[1].i32;
+                        val third:i32 = args[2].i32;
+                        val result:i32 = (first + second) - third;
+                        print($"Result:{result}");

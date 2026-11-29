@@ -1,0 +1,16 @@
+let io = import std.io;
+
+let write_greeting = func(path:string, text:string) -> Unit:
+                         val f = io.open_file(path, "w");
+                         defer io.close_file(f);
+                         io.file_write(f, text);
+
+let first_entry = func(dir_path:string) -> string:
+                      val d = io.open_dir(dir_path);
+                      defer io.close_dir(d);
+                      return io.read_dir(d);
+
+let main:Unit = func(args:string[]) -> Unit:
+                    write_greeting(args[0], "hello from commonml\n");
+                    val entry:string = first_entry(args[1]);
+                    print($"read={io.read_file(args[0])}entry_nonempty={entry != ""}");

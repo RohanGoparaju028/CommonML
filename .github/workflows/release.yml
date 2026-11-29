@@ -14,56 +14,111 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            artifact_pattern: "commonml-*"
-          - os: macos-latest
-            artifact_pattern: "commonml-*"
-          - os: windows-latest
-            artifact_pattern: "commonml-*"
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Linux packaging tools
+      - name: Bootstrap & test (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          ./bootstrap-native
+          ./cml test
+          mkdir -p dist/commonml/bin dist/commonml/share/commonml
+          cp build/native/cml dist/commonml/bin/cml
+          chmod 755 dist/commonml/bin/cml
+          cp build/native/runtime.o dist/commonml/share/commonml/runtime.o
+          cp -r runtime stdlib editors packaging *.cml dist/commonml/share/commonml/
+          cp README.md LICENSE dist/commonml/
+          tar -czf "dist/commonml-${{ runner.os }}.tar.gz" -C dist commonml
+          cp docs/install.sh dist/install.sh
+          cp docs/install.ps1 dist/install.ps1
+
+      - name: Build Linux .deb installer
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y rpm file
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          if [ "$ver" = "main" ] || [ -z "$ver" ]; then ver="0.2.0"; fi
+          pkg_root="dist/deb-root"
+          mkdir -p "$pkg_root/DEBIAN" "$pkg_root/usr/bin" "$pkg_root/usr/share/commonml" \
+            "$pkg_root/usr/share/mime/packages" "$pkg_root/usr/share/applications"
+          cp build/native/cml "$pkg_root/usr/bin/cml"
+          chmod 755 "$pkg_root/usr/bin/cml"
+          cp build/native/runtime.o "$pkg_root/usr/share/commonml/runtime.o"
+          cp -r runtime stdlib editors packaging *.cml "$pkg_root/usr/share/commonml/"
+          cp packaging/linux/commonml.xml "$pkg_root/usr/share/mime/packages/"
+          cp packaging/linux/commonml.desktop "$pkg_root/usr/share/applications/"
+          cat > "$pkg_root/DEBIAN/control" <<EOF
+          Package: commonml
+          Version: ${ver}
+          Section: devel
+          Priority: optional
+          Architecture: amd64
+          Depends: gcc | clang, libc6-dev
+          Maintainer: Rohan Goparaju <goparajurohan41@gmail.com>
+          Description: CommonML self-hosted compiler, build tool, and package manager
+          EOF
+          dpkg-deb --build "$pkg_root" "dist/commonml-${ver}-Linux.deb"
+          rm -rf "$pkg_root"
 
-      - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-
-      - name: Build
-        run: cmake --build build --config Release --parallel
-
-      - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure
-
-      - name: Package installers (Linux DEB/RPM/TGZ)
-        if: runner.os == 'Linux'
-        run: cpack --config build/CPackConfig.cmake -G "DEB;RPM;TGZ" -B dist
-
-      - name: Package installers (macOS PKG/TGZ)
+      - name: Build macOS .pkg installer
         if: runner.os == 'macOS'
-        run: cpack --config build/CPackConfig.cmake -G "productbuild;TGZ" -B dist
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          if [ "$ver" = "main" ] || [ -z "$ver" ]; then ver="0.2.0"; fi
+          pkg_root="dist/pkg-root"
+          mkdir -p "$pkg_root/usr/local/bin" "$pkg_root/usr/local/share/commonml"
+          cp build/native/cml "$pkg_root/usr/local/bin/cml"
+          chmod 755 "$pkg_root/usr/local/bin/cml"
+          cp build/native/runtime.o "$pkg_root/usr/local/share/commonml/runtime.o"
+          cp -r runtime stdlib editors packaging *.cml "$pkg_root/usr/local/share/commonml/"
+          pkgbuild \
+            --root "$pkg_root" \
+            --identifier org.commonml.toolchain \
+            --version "$ver" \
+            --install-location / \
+            "dist/commonml-${ver}-Darwin.pkg"
+          rm -rf "$pkg_root"
 
-      - name: Package installers (Windows MSI/ZIP)
+      - name: Bootstrap, test & package (Windows)
         if: runner.os == 'Windows'
-        run: cpack --config build/CPackConfig.cmake -C Release -G "WIX;ZIP" -B dist
+        shell: pwsh
+        run: |
+          cmd /c bootstrap-native.cmd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmd /c cml.cmd test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path dist/commonml/bin, dist/commonml/share/commonml | Out-Null
+          Copy-Item build/native/cml.exe dist/commonml/bin/cml.exe
+          if (Test-Path build/native/runtime.obj) { Copy-Item build/native/runtime.obj dist/commonml/share/commonml/runtime.obj }
+          if (Test-Path build/native/runtime.o) { Copy-Item build/native/runtime.o dist/commonml/share/commonml/runtime.o }
+          Copy-Item -Recurse runtime, stdlib, editors, packaging dist/commonml/share/commonml/
+          Copy-Item *.cml dist/commonml/share/commonml/
+          Copy-Item README.md, LICENSE, install.cmd dist/commonml/
+          Compress-Archive -Path dist/commonml -DestinationPath "dist/commonml-${{ runner.os }}.zip"
+          Copy-Item docs/install.ps1 dist/install.ps1
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: installers-${{ runner.os }}
-          path: dist/*
+          name: release-${{ runner.os }}
+          path: |
+            dist/*.deb
+            dist/*.pkg
+            dist/*.tar.gz
+            dist/*.zip
+            dist/install.sh
+            dist/install.ps1
 
   publish-release:
     needs: package
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - name: Download all installer artifacts
+      - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
           path: all-dist
@@ -73,10 +128,10 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            all-dist/installers-Linux/*.deb
-            all-dist/installers-Linux/*.rpm
-            all-dist/installers-Linux/*.tar.gz
-            all-dist/installers-macOS/*.pkg
-            all-dist/installers-macOS/*.tar.gz
-            all-dist/installers-Windows/*.msi
-            all-dist/installers-Windows/*.zip
+            all-dist/release-ubuntu-latest/*.deb
+            all-dist/release-ubuntu-latest/*.tar.gz
+            all-dist/release-ubuntu-latest/install.sh
+            all-dist/release-ubuntu-latest/install.ps1
+            all-dist/release-macos-latest/*.pkg
+            all-dist/release-macos-latest/*.tar.gz
+            all-dist/release-windows-latest/*.zip

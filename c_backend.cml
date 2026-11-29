@@ -1,0 +1,388 @@
+-- Portable C99 backend for the LLVM IR emitted by llvm_codegen.cml.
+-- Enables native compilation on Linux, Windows, and macOS with any C compiler.
+
+let cb_strip_first s = str_sub s 1 (str_len s - 1)
+let cb_word_at xs n = list_nth xs n
+
+let cb_sanitize_id s =
+  let n = str_len s in
+  let out = vec_new () in
+  let rec go i =
+    if i >= n then str_concat_list (vec_to_list out)
+    else
+      let b = str_byte_at s i in
+      let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 in
+      let _ = vec_push out (if ok then char_from_code b else "_") in
+      go (i + 1)
+  in
+  go 0
+
+let cb_hex_value b =
+  if b >= 48 && b <= 57 then b - 48
+  else if b >= 65 && b <= 70 then b - 55
+  else if b >= 97 && b <= 102 then b - 87
+  else panic "invalid hex digit in IR string"
+
+let cb_string_bytes line =
+  let start = str_index_of line "c\"" + 2 in
+  let n = str_len line - 1 in
+  let out = vec_new () in
+  let rec go i first =
+    if i >= n then str_concat_list (vec_to_list out)
+    else
+      let (b, next_i) =
+        if str_byte_at line i == 92 then
+          let v = 16 * cb_hex_value (str_byte_at line (i + 1)) + cb_hex_value (str_byte_at line (i + 2)) in
+          (v, i + 3)
+        else (str_byte_at line i, i + 1)
+      in
+      let _ = vec_push out ((if first then "" else ",") ++ to_string b) in
+      go next_i false
+  in
+  go start true
+
+let cb_words line =
+  let n = str_len line in
+  let separator b = b <= 32 || b == 40 || b == 41 || b == 44 || b == 91 || b == 93 in
+  let rec go i start acc =
+    if i == n then list_rev (if i == start then acc else str_sub line start (i - start) :: acc)
+    else if separator (str_byte_at line i) then
+      go (i + 1) (i + 1) (if i == start then acc else str_sub line start (i - start) :: acc)
+    else go (i + 1) start acc
+  in
+  go 0 0 []
+
+let c_type ty =
+  if ty == "ptr" then "CmlVal"
+  else if ty == "i64" then "int64_t"
+  else if ty == "i32" then "int32_t"
+  else if ty == "double" then "double"
+  else if ty == "void" then "void"
+  else "CmlVal"
+
+let c_ext_type ty =
+  if ty == "ptr" then "void*"
+  else c_type ty
+
+let c_rt_header =
+  ("#include <stdint.h>\n" ++
+   "#include <stddef.h>\n" ++
+   "#include <stdlib.h>\n\n" ++
+   "typedef struct CmlObj* CmlVal;\n" ++
+   "typedef CmlVal (*CmlFnPtr)(CmlVal* env, CmlVal* args);\n\n" ++
+   "void cml_rt_init(int argc, char** argv);\n" ++
+   "CmlVal cml_unit(void);\n" ++
+   "CmlVal cml_int(int64_t v);\n" ++
+   "CmlVal cml_float(double v);\n" ++
+   "CmlVal cml_bool(int64_t b);\n" ++
+   "CmlVal cml_str(const char* s, int64_t len);\n" ++
+   "CmlVal cml_cstr(const char* s);\n" ++
+   "CmlVal cml_nil(void);\n" ++
+   "CmlVal cml_cons(CmlVal hd, CmlVal tl);\n" ++
+   "CmlVal cml_tuple_make(int64_t n, CmlVal* items);\n" ++
+   "CmlVal cml_list_make(int64_t n, CmlVal* items);\n" ++
+   "CmlVal cml_adt_make(int64_t tag, const char* name, int64_t n, CmlVal* fields);\n" ++
+   "CmlVal cml_struct_make(const char* name, int64_t n, const char** fnames, CmlVal* fvals);\n" ++
+   "CmlVal cml_closure(CmlFnPtr fn, int64_t arity, int64_t nenv, CmlVal* env);\n" ++
+   "void cml_closure_set_env(CmlVal clo, int64_t idx, CmlVal val);\n" ++
+   "CmlVal cml_apply1(CmlVal fn, CmlVal arg);\n" ++
+   "int64_t cml_is_true(CmlVal v);\n" ++
+   "CmlVal cml_neg(CmlVal a);\n" ++
+   "CmlVal cml_fneg(CmlVal a);\n" ++
+   "CmlVal cml_bitnot(CmlVal a);\n" ++
+   "CmlVal cml_not(CmlVal a);\n" ++
+   "CmlVal cml_add(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_sub(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_mul(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_div(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_mod(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_fadd(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_fsub(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_fmul(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_fdiv(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_bitand(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_bitor(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_bitxor(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_shl(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_shr(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_concat(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_eq(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_neq(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_lt(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_le(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_gt(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_ge(CmlVal a, CmlVal b);\n" ++
+   "CmlVal cml_field_get(CmlVal obj, const char* fld);\n" ++
+   "CmlVal cml_field_set(CmlVal obj, const char* fld, CmlVal val);\n" ++
+   "CmlVal cml_new(CmlVal val);\n" ++
+   "CmlVal cml_close(CmlVal ptr);\n" ++
+   "CmlVal cml_to_i32(CmlVal val);\n" ++
+   "CmlVal cml_deref(CmlVal ptr);\n" ++
+   "CmlVal cml_set_deref(CmlVal ptr, CmlVal val);\n" ++
+   "CmlVal cml_ptr_get(CmlVal ptr, const char* fld);\n" ++
+   "CmlVal cml_ptr_set(CmlVal ptr, const char* fld, CmlVal val);\n" ++
+   "CmlVal cml_addr_of_cell(CmlVal* cell);\n" ++
+   "int64_t cml_match_int(CmlVal v, int64_t target);\n" ++
+   "int64_t cml_match_float(CmlVal v, double target);\n" ++
+   "int64_t cml_match_bool(CmlVal v, int64_t target);\n" ++
+   "int64_t cml_match_str(CmlVal v, const char* s, int64_t len);\n" ++
+   "int64_t cml_match_unit(CmlVal v);\n" ++
+   "int64_t cml_match_tuple(CmlVal v, int64_t arity);\n" ++
+   "int64_t cml_match_list_len(CmlVal v, int64_t len);\n" ++
+   "int64_t cml_match_cons(CmlVal v);\n" ++
+   "int64_t cml_match_adt(CmlVal v, int64_t tag);\n" ++
+   "CmlVal cml_tuple_get(CmlVal v, int64_t idx);\n" ++
+   "CmlVal cml_list_get(CmlVal v, int64_t idx);\n" ++
+   "CmlVal cml_list_tail(CmlVal v, int64_t drop);\n" ++
+   "CmlVal cml_adt_field(CmlVal v, int64_t idx);\n" ++
+   "void cml_match_fail(void);\n" ++
+   "CmlVal cml_builtin_closure(const char* name);\n" ++
+   "CmlVal cml_iter_list(CmlVal col);\n" ++
+   "CmlVal cml_cptr(void* p);\n" ++
+   "int64_t cml_unbox_int(CmlVal v);\n" ++
+   "double cml_unbox_float(CmlVal v);\n" ++
+   "int32_t cml_unbox_bool_i32(CmlVal v);\n" ++
+   "const char* cml_unbox_cstr(CmlVal v);\n" ++
+   "void* cml_unbox_cptr(CmlVal v);\n\n")
+
+let local_name op = "_v_" ++ cb_sanitize_id (cb_strip_first op)
+let label_name lbl = "_lbl_" ++ cb_sanitize_id lbl
+
+let cast_call_arg fn_nm idx expr =
+  if fn_nm == "cml_str" || fn_nm == "cml_cstr" || fn_nm == "cml_builtin_closure" || fn_nm == "cml_match_str" then
+    if (fn_nm == "cml_match_str" && idx == 1) || (fn_nm != "cml_match_str" && idx == 0) then "(const char*)(" ++ expr ++ ")"
+    else expr
+  else if fn_nm == "cml_field_get" || fn_nm == "cml_field_set" || fn_nm == "cml_ptr_get" || fn_nm == "cml_ptr_set" then
+    if idx == 1 then "(const char*)(" ++ expr ++ ")" else expr
+  else if fn_nm == "cml_adt_make" then
+    if idx == 1 then "(const char*)(" ++ expr ++ ")"
+    else if idx == 3 then "(CmlVal*)(" ++ expr ++ ")"
+    else expr
+  else if fn_nm == "cml_struct_make" then
+    if idx == 0 then "(const char*)(" ++ expr ++ ")"
+    else if idx == 2 then "(const char**)(" ++ expr ++ ")"
+    else if idx == 3 then "(CmlVal*)(" ++ expr ++ ")"
+    else expr
+  else if fn_nm == "cml_closure" then
+    if idx == 0 then "(CmlFnPtr)(" ++ expr ++ ")"
+    else if idx == 3 then "(CmlVal*)(" ++ expr ++ ")"
+    else expr
+  else if fn_nm == "cml_tuple_make" || fn_nm == "cml_list_make" then
+    if idx == 1 then "(CmlVal*)(" ++ expr ++ ")" else expr
+  else if fn_nm == "cml_addr_of_cell" then
+    "(CmlVal*)(" ++ expr ++ ")"
+  else if fn_nm == "cml_cptr" then
+    "(void*)(" ++ expr ++ ")"
+  else if str_starts_with fn_nm "cml_" then expr
+  else expr
+
+let emit_function out_vec name is_main lines global_map =
+  let allocas = dict_new () in
+  let alloca_decls = vec_new () in
+  let rec scan_allocas xs =
+    match xs with
+    | [] -> ()
+    | row :: rest ->
+        let _ =
+          match row with
+          | dst :: "=" :: "alloca" :: count :: _ ->
+              if count == "ptr" then
+                let _ = dict_set allocas dst "scalar" in
+                vec_push alloca_decls ("  CmlVal " ++ local_name dst ++ " = NULL;\n")
+              else
+                let cnt = int_of_string count in
+                let sz = if cnt <= 0 then 1 else cnt in
+                let _ = dict_set allocas dst "array" in
+                vec_push alloca_decls ("  CmlVal " ++ local_name dst ++ "[" ++ to_string sz ++ "] = {0};\n")
+          | _ -> ()
+        in
+        scan_allocas rest
+  in
+  let _ = scan_allocas lines in
+  let op_expr op =
+    if op == "null" then "NULL"
+    else if str_starts_with op "%" then
+      if dict_has allocas op then
+        if dict_get allocas op == "scalar" then "((CmlVal)(&" ++ local_name op ++ "))"
+        else "((CmlVal)(" ++ local_name op ++ "))"
+      else local_name op
+    else if str_starts_with op "@" then
+      let nm = cb_strip_first op in
+      let mapped = if dict_has global_map nm then dict_get global_map nm else nm in
+      "((CmlVal)(" ++ mapped ++ "))"
+    else op
+  in
+  let _ =
+    if is_main then
+      vec_push out_vec "int main(int _v_argc, char** _v_argv) {\n"
+    else
+      let _ = vec_push out_vec ("static CmlVal " ++ name ++ "(CmlVal* _v_env, CmlVal* _v_args) {\n") in
+      vec_push out_vec "  (void)_v_env; (void)_v_args;\n"
+  in
+  let _ =
+    let rec push_all xs =
+      match xs with
+      | [] -> ()
+      | h :: t -> let _ = vec_push out_vec h in push_all t
+    in
+    push_all (vec_to_list alloca_decls)
+  in
+  let rec emit_call dst ret_ty sym_tok args =
+    let fn_nm = cb_strip_first sym_tok in
+    let rec format_args xs idx acc =
+      match xs with
+      | [] -> str_concat_list (list_rev acc)
+      | _ :: v :: rest ->
+          let raw_e =
+            if fn_nm == "cml_rt_init" && idx == 0 then "_v_argc"
+            else if fn_nm == "cml_rt_init" && idx == 1 then "_v_argv"
+            else if fn_nm == "cml_closure" && idx == 0 && str_starts_with v "@" then cb_strip_first v
+            else op_expr v
+          in
+          let e = cast_call_arg fn_nm idx raw_e in
+          let sep = if idx == 0 then "" else ", " in
+          format_args rest (idx + 1) ((sep ++ e) :: acc)
+      | _ -> panic "c_backend: malformed call arguments"
+    in
+    let c_args = format_args args 0 [] in
+    let call_s = fn_nm ++ "(" ++ c_args ++ ")" in
+    if dst == "" || ret_ty == "void" then
+      vec_push out_vec ("  " ++ call_s ++ ";\n")
+    else
+      let cty = c_type ret_ty in
+      let rhs = if str_starts_with fn_nm "cml_" || str_starts_with fn_nm "__" then call_s else "(" ++ cty ++ ")(" ++ call_s ++ ")" in
+      vec_push out_vec ("  " ++ cty ++ " " ++ local_name dst ++ " = " ++ rhs ++ ";\n")
+  in
+  let rec emit_row row =
+    match row with
+    | dst :: "=" :: "tail" :: rest -> emit_row (dst :: "=" :: rest)
+    | dst :: "=" :: "call" :: ty :: sym :: args -> emit_call dst ty sym args
+    | "call" :: ty :: sym :: args -> emit_call "" ty sym args
+    | _ :: "=" :: "alloca" :: _ -> ()
+    | [dst, "=", "load", _, "ptr", ptr] ->
+        vec_push out_vec ("  CmlVal " ++ local_name dst ++ " = *((CmlVal*)(" ++ op_expr ptr ++ "));\n")
+    | ["store", _, value, "ptr", ptr] ->
+        vec_push out_vec ("  *((CmlVal*)(" ++ op_expr ptr ++ ")) = (CmlVal)(" ++ op_expr value ++ ");\n")
+    | dst :: "=" :: "getelementptr" :: args ->
+        let backwards = list_rev args in
+        let idx = head backwards in
+        let base = if head args == "ptr" then cb_word_at args 2 else cb_word_at args 4 in
+        vec_push out_vec ("  CmlVal* " ++ local_name dst ++ " = ((CmlVal*)(" ++ op_expr base ++ ")) + " ++ idx ++ ";\n")
+    | [dst, "=", "icmp", "ne", _, value, "0"] ->
+        vec_push out_vec ("  int " ++ local_name dst ++ " = ((" ++ op_expr value ++ ") != 0);\n")
+    | [dst, "=", conv, _, value, "to", _] ->
+        if conv == "sext" then
+          vec_push out_vec ("  int64_t " ++ local_name dst ++ " = (int64_t)(int32_t)(" ++ op_expr value ++ ");\n")
+        else if conv == "trunc" then
+          vec_push out_vec ("  int32_t " ++ local_name dst ++ " = (int32_t)(" ++ op_expr value ++ ");\n")
+        else if conv == "zext" then
+          vec_push out_vec ("  int64_t " ++ local_name dst ++ " = (int64_t)((" ++ op_expr value ++ ") ? 1 : 0);\n")
+        else panic ("c_backend: unknown conversion " ++ conv)
+    | ["br", "label", target] ->
+        vec_push out_vec ("  goto " ++ label_name (cb_strip_first target) ++ ";\n")
+    | ["br", "i1", test, "label", yes, "label", no] ->
+        vec_push out_vec ("  if (" ++ op_expr test ++ ") goto " ++ label_name (cb_strip_first yes) ++ "; else goto " ++ label_name (cb_strip_first no) ++ ";\n")
+    | ["ret", ty, value] ->
+        if is_main then vec_push out_vec ("  return (int)(" ++ op_expr value ++ ");\n")
+        else vec_push out_vec ("  return (" ++ c_type ty ++ ")(" ++ op_expr value ++ ");\n")
+    | ["unreachable"] ->
+        vec_push out_vec "  abort();\n"
+    | [label] ->
+        if str_ends_with label ":" then
+          let lnm = str_sub label 0 (str_len label - 1) in
+          vec_push out_vec (label_name lnm ++ ": ;\n")
+        else panic ("c_backend: unknown line " ++ label)
+    | _ -> panic ("c_backend: unsupported IR instruction " ++ to_string row)
+  in
+  let rec loop xs =
+    match xs with
+    | [] -> vec_push out_vec "}\n\n"
+    | row :: rest -> let _ = emit_row row in loop rest
+  in
+  loop lines
+
+let compile_to_c ir =
+  let out = vec_new () in
+  let _ = vec_push out c_rt_header in
+  let global_map = dict_new () in
+  let ext_decls = vec_new () in
+  let data_decls = vec_new () in
+  let fn_protos = vec_new () in
+  let fn_bodies = vec_new () in
+  let lines = str_split ir "\n" in
+  let rec pass xs =
+    match xs with
+    | [] -> ()
+    | line :: rest ->
+        if str_starts_with line "declare " then
+          let ws = cb_words line in
+          let ret_ty = cb_word_at ws 1 in
+          let sym = cb_strip_first (cb_word_at ws 2) in
+          let _ =
+            if not (str_starts_with sym "cml_") then
+              let rec param_tys ps idx acc =
+                match ps with
+                | [] -> if idx == 0 then "void" else str_concat_list (list_rev acc)
+                | p :: t ->
+                    let sep = if idx == 0 then "" else ", " in
+                    param_tys t (idx + 1) ((sep ++ c_ext_type p) :: acc)
+              in
+              let ps_str = param_tys (tail (tail (tail ws))) 0 [] in
+              vec_push ext_decls ("extern " ++ c_ext_type ret_ty ++ " " ++ sym ++ "(" ++ ps_str ++ ");\n")
+            else ()
+          in
+          pass rest
+        else if str_starts_with line "@" then
+          let sp = str_index_of line " " in
+          let nm = str_sub line 1 (sp - 1) in
+          let mapped = "_cml_" ++ cb_sanitize_id nm in
+          let _ =
+            if str_index_of line "constant [" >= 0 then
+              let _ = dict_set global_map nm mapped in
+              vec_push data_decls ("static const unsigned char " ++ mapped ++ "[] = {" ++ cb_string_bytes line ++ "};\n")
+            else
+              let _ = dict_set global_map nm ("&" ++ mapped) in
+              vec_push data_decls ("static CmlVal " ++ mapped ++ " = NULL;\n")
+          in
+          pass rest
+        else if str_starts_with line "define " then
+          let ws = cb_words line in
+          let nm = cb_strip_first (cb_word_at ws 2) in
+          let is_main = nm == "main" in
+          let _ =
+            if not is_main then
+              vec_push fn_protos ("static CmlVal " ++ nm ++ "(CmlVal*, CmlVal*);\n")
+            else ()
+          in
+          let rec body ys acc =
+            match ys with
+            | "}" :: remaining ->
+                let _ = vec_push fn_bodies (nm, is_main, list_rev acc) in
+                pass remaining
+            | h :: t -> body t (cb_words h :: acc)
+            | [] -> panic "c_backend: unterminated IR function"
+          in
+          body rest []
+        else pass rest
+  in
+  let _ = pass lines in
+  let rec append_strs xs =
+    match xs with
+    | [] -> ()
+    | h :: t -> let _ = vec_push out h in append_strs t
+  in
+  let _ = append_strs (vec_to_list ext_decls) in
+  let _ = vec_push out "\n" in
+  let _ = append_strs (vec_to_list data_decls) in
+  let _ = vec_push out "\n" in
+  let _ = append_strs (vec_to_list fn_protos) in
+  let _ = vec_push out "\n" in
+  let rec emit_all fns =
+    match fns with
+    | [] -> ()
+    | (nm, is_main, flines) :: rest ->
+        let _ = emit_function out nm is_main flines global_map in
+        emit_all rest
+  in
+  let _ = emit_all (vec_to_list fn_bodies) in
+  str_concat_list (vec_to_list out)
