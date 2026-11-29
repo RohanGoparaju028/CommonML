@@ -127,6 +127,23 @@ fact 6'
 ./build/commonml app.cmlbc
 ```
 
+### Stage 2 compiler (self-hosting)
+
+The Stage 2 compiler in `stage2/` is written in CommonML. It compiles CommonML
+to LLVM IR and calls `clang` to build a native executable, linking `stage2/runtime/cml_rt.c`.
+Put `clang` on your PATH and run from the repository root.
+
+```sh
+./build/cml run stage2/main.cml -- -o hello hello.cml
+./hello
+```
+
+The driver takes options followed by one input file: `[options] <input.cml>`.
+
+- `-o <output>` sets the executable or LLVM IR path (default `a.out`).
+- `--emit-llvm` writes only LLVM IR.
+- `--print-last` prints the value of the final top-level expression.
+
 ## Project Layout
 
 ```text

@@ -24,3 +24,13 @@ jobs:
 
       - name: Run tests
         run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Stage 2 smoke test
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          printf '%s\n' 'println "stage2-ok"' > "$tmp_dir/hello.cml"
+          ./build/cml run stage2/main.cml -- -o "$tmp_dir/hello" "$tmp_dir/hello.cml"
+          output="$("$tmp_dir/hello")"
+          test "$output" = "stage2-ok"
